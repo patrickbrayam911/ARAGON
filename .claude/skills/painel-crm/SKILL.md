@@ -59,6 +59,10 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/desempenho?dias=30` | Taxa de resposta por tipo, modelo, categoria e cidade |
 | `GET /api/envio` | Limite do dia, enviados hoje, restante e espera |
 | `POST /api/bloqueados` | `{"lead_id", "motivo"}` bloqueia o número de quem pediu para parar |
+| `GET /api/resumo` | Resumo do dia: enviados, respostas, para tratar, rascunhos, follow-ups prontos, leads disponíveis e `afazer` (lista do que fazer agora) |
+| `GET /api/respostas` | Respostas a tratar com `classe` sugerida (`parar`, `reuniao`, `ja_tem`, `interesse`, `duvida`, `outro`), `acao` e `dica` |
+| `GET /api/agendas`, `POST /api/agendas` | Buscas que se repetem: mesmo corpo de `POST /api/buscas` mais `dias` (0 = segunda … 6 = domingo) e `hora` (`HH:MM`) |
+| `PATCH /api/agendas/{id}`, `DELETE /api/agendas/{id}` | `{"ativo": false}` pausa; DELETE apaga a agenda (as buscas já feitas ficam) |
 
 Status válidos do funil: `novo`, `contatado`, `respondeu`, `reuniao`, `fechado`, `descartado`.
 
@@ -104,7 +108,21 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 - Follow-up: uma linha retomando a primeira mensagem (`primeira_mensagem` do candidato), sem cobrar resposta.
 - Sem Evolution configurada, entregue o texto e o link `https://wa.me/<whatsapp>?text=<texto com URL encoding>` e pare aí.
 
-### 4. Registrar o que aconteceu
+### 4. Começo do dia ("como está hoje?", "o que eu faço agora?")
+
+1. `GET /api/resumo` e responda em poucas linhas: enviados e quanto ainda cabe, respostas, e a lista `afazer` na ordem.
+2. Se houver respostas, `GET /api/respostas`. Para cada uma, mostre o nome, um trecho curto da resposta e a sugestão (`dica`). **Não mude status nem bloqueie sem o usuário aprovar**, exceto quando ele já pediu isso explicitamente. Pedido de parar (`classe: parar`) é prioridade: sugira bloquear hoje.
+3. A classificação é por regras de texto e pode errar. Leia a resposta antes de repetir a sugestão; se discordar, diga o que você entendeu.
+4. Se o usuário quiser, ofereça montar a lista de hoje (fluxo 2).
+
+### 5. Buscas agendadas ("busque barbearias em Joinville toda segunda")
+
+- Crie com `POST /api/agendas`: `{"nichos": "barbearia", "cidade": "Joinville", "uf": "SC", "tamanho": "padrao", "dias": [0], "hora": "08:00"}`. Confira a cidade em `/api/municipios` antes.
+- A busca entra na mesma fila sequencial no dia e hora marcados, uma vez por dia. Se o computador estiver desligado na hora, roda quando o painel subir no mesmo dia.
+- Prefira `rapida` ou `padrao`. Para agendar `completa` ou `cidade`, avise uma vez sobre o risco de limitação do IP. Não crie várias agendas na mesma hora.
+- Limite de 10 agendas. Para variar nichos e cidades, uma agenda por combinação.
+
+### 6. Registrar o que aconteceu
 
 ```bash
 # só sem a Evolution: depois que o usuário disser que enviou pelo wa.me
@@ -117,7 +135,7 @@ curl -s -X PATCH localhost:8090/api/leads/$ID -H 'Content-Type: application/json
 
 Em `obs`, o texto novo **substitui** o anterior (limite de 2000 caracteres). Leia o lead antes e acrescente em vez de apagar. Para anotações avulsas, prefira `evento` com `tipo: "nota"`, que só acumula no histórico.
 
-### 5. Relatório do funil
+### 7. Relatório do funil
 
 Use `GET /api/inicio`. Apresente em poucas linhas: total de leads, contagem por status, contatos e novos da semana, e os leads em `respondeu` ou `reuniao` que estão parados (compare `ultimo_contato` com a data de hoje). Sugira o próximo passo concreto para cada um.
 

@@ -1347,6 +1347,105 @@ def enviar_rascunho(rid, texto=None):
     return codigo, corpo | {"rascunho": rascunho_publico(r)}
 
 
+# ── Respostas: classificação sugerida (nada muda sem o clique do usuário) ───────
+# Regras simples sobre o texto sem acento. É uma sugestão para ordenar o trabalho: quem decide
+# o status é o usuário (ou o agente, pedindo aprovação antes).
+CLASSES = [   # (classe, rótulo, regex) na ordem de prioridade
+    ("reuniao", "Quer conversar", re.compile(r"\b(reuniao|marcar|agendar|agenda|horario|me liga|pode ligar|liga\w* pra mim|"
+                                               r"chamada|ligacao|(conversar|falar|ligar)\b.{0,20}\b(amanha|hoje|semana que vem|"
+                                               r"segunda|terca|quarta|quinta|sexta))\b")),
+    ("ja_tem", "Já tem fornecedor", re.compile(r"\bja (tenho|temos|possuo|possuimos|fiz|fizemos|uso|usamos)\b.{0,30}"
+                                               r"\b(site|pagina|agencia|empresa|alguem|programador|designer)\b|\bja (tenho|temos) (um|uma)\b")),
+    ("interesse", "Interessado", re.compile(r"\b(quero|queria|tenho interesse|interessad\w*|pode (mandar|enviar|me mandar|"
+                                            r"mostrar)|manda\w*|quanto (custa|fica|sai|cobra)|valor\w*|preco\w*|orcamento\w*|"
+                                            r"como funciona|gostaria|bora|vamos|sim|claro|com certeza|pode sim)\b")),
+    ("duvida", "Pergunta", re.compile(r"\?|\b(quem (e|fala)|do que se trata|que empresa|como (achou|conseguiu))\b")),
+]
+SUGESTAO = {
+    "parar": ("bloquear", "Pediu para parar ou disse que não tem interesse: descarte e bloqueie o número hoje."),
+    "reuniao": ("reuniao", "Quer conversar: combine dia e hora e mude para Reunião."),
+    "ja_tem": ("descartado", "Já tem site ou fornecedor: agradeça e descarte (sem bloquear)."),
+    "interesse": ("responder", "Mostrou interesse: responda hoje, com o exemplo ou o portfólio."),
+    "duvida": ("responder", "Fez uma pergunta: responda e explique em uma ou duas frases."),
+    "outro": ("responder", "Leia a resposta e decida o próximo passo."),
+}
+
+
+def classificar(texto):
+    """(classe, rótulo) de uma resposta. Pedido de parar sempre vence."""
+    if eh_optout(texto):
+        return "parar", "Pediu para parar"
+    t = norm(texto)
+    for classe, rotulo, rx in CLASSES:
+        if rx.search(t):
+            return classe, rotulo
+    return "outro", "Outra resposta"
+
+
+def respostas_para_tratar():
+    """Leads em Respondeu (ou ainda em Contatado) com resposta pela fila, da mais recente para a mais antiga."""
+    with lock:
+        por_lead = {}
+        for m in mensagens.values():
+            for r in m.get("respostas") or []:
+                atual = por_lead.get(m["lead_id"])
+                if not atual or r["t"] > atual["t"]:
+                    por_lead[m["lead_id"]] = r
+        out = []
+        for lid, r in por_lead.items():
+            l = leads.get(lid)
+            if not l or l["status"] not in ("contatado", "respondeu") or lead_bloqueado(l):
+                continue
+            classe, rotulo = classificar(r.get("texto", ""))
+            acao, dica = SUGESTAO[classe]
+            out.append({"lead_id": lid, "nome": l["nome"], "status": l["status"], "categoria": l.get("categoria", ""),
+                        "cidade": l.get("cidade", ""), "resposta": r.get("texto", ""), "t": r["t"],
+                        "classe": classe, "rotulo": rotulo, "acao": acao, "dica": dica})
+    return sorted(out, key=lambda x: -x["t"])
+
+
+# ── Resumo do dia ───────────────────────────────────────────────────────────────
+def resumo_dia(agora=None):
+    """Números de hoje e a lista do que fazer, para a tela Início e para o agente."""
+    agora = agora or time.time()
+    dia = _dia(agora)
+    env = estado_envio(agora)
+    tratar = respostas_para_tratar()
+    with lock:
+        respostas_hoje = sum(1 for m in mensagens.values() for r in m.get("respostas") or [] if _dia(r["t"]) == dia)
+        incertos = sum(1 for m in mensagens.values() if m.get("incerto") and not m.get("resolvido"))
+        pend = sum(1 for r in rascunhos.values() if r["estado"] == "pendente")
+        b_hoje = [b for b in buscas.values() if _dia(b.get("concluido_em") or 0) == dia and b["estado"] == "concluida"]
+        novos_hoje = sum(b.get("novos") or 0 for b in b_hoje)
+        ativas = sum(1 for b in buscas.values() if b["estado"] in ("na_fila", "rodando"))
+        reunioes = [l["nome"] for l in leads.values() if l["status"] == "reuniao"]
+    fu = lista_followup(agora)
+    n_cand = len(candidatos("primeiro", 100))
+    afazer = []
+    parar = [x for x in tratar if x["classe"] == "parar"]
+    if parar:
+        afazer.append(f"Bloquear {len(parar)} {'número que pediu' if len(parar) == 1 else 'números que pediram'} para parar (aba Mensagens).")
+    if incertos:
+        afazer.append(f"Conferir {incertos} envio{'s' if incertos > 1 else ''} incerto{'s' if incertos > 1 else ''} no WhatsApp (aba Mensagens).")
+    quentes = [x for x in tratar if x["classe"] in ("reuniao", "interesse", "duvida")]
+    if quentes:
+        afazer.append(f"Responder {len(quentes)} lead{'s' if len(quentes) > 1 else ''} com interesse ou pergunta: "
+                      + ", ".join(x["nome"] for x in quentes[:3]) + ("…" if len(quentes) > 3 else "") + ".")
+    if pend:
+        afazer.append(f"Aprovar {pend} rascunho{'s' if pend > 1 else ''} (Aprovar envios).")
+    elif env["restante"] > 0 and (fu["prontos"] or n_cand):
+        partes = ([f"{len(fu['prontos'])} follow-up{'s' if len(fu['prontos']) > 1 else ''}"] if fu["prontos"] else []) + \
+                 ([f"{n_cand} leads novos"] if n_cand else [])
+        afazer.append(f"Preparar a lista de hoje: há {' e '.join(partes)} disponíveis (Aprovar envios → Gerar rascunhos).")
+    if not n_cand and not ativas:
+        afazer.append("A base de leads novos acabou: faça ou agende uma busca.")
+    return {"dia": dia, "enviados_hoje": env["enviados_hoje"], "limite": env["limite"], "restante": env["restante"],
+            "respostas_hoje": respostas_hoje, "para_tratar": len(tratar), "pediram_parar": len(parar),
+            "incertos": incertos, "rascunhos_pendentes": pend, "followups_prontos": len(fu["prontos"]),
+            "followups_aguardando": fu["aguardando"], "leads_disponiveis": n_cand, "buscas_hoje": len(b_hoje),
+            "novos_leads_hoje": novos_hoje, "buscas_ativas": ativas, "reunioes": reunioes[:10], "afazer": afazer}
+
+
 # ── Desempenho: taxa de resposta por tipo, modelo, categoria e cidade ────────────
 def _preenche(texto, l):
     """Mesma troca de variáveis da fila (fila.html → preenche)."""
@@ -1639,6 +1738,10 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/agendas":
             with lock:
                 return self._envia(200, config.get("agendas", []))
+        if path == "/api/respostas":
+            return self._envia(200, respostas_para_tratar())
+        if path == "/api/resumo":
+            return self._envia(200, resumo_dia())
         if path in ("/api/rascunhos", "/api/candidatos"):
             q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
             if path == "/api/rascunhos":

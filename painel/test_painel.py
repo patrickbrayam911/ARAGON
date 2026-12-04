@@ -708,6 +708,48 @@ class Agendas(ServidorHTTP):
         self.assertEqual(self.req("POST", "/api/agendas", {"nichos": "x"}, navegador=False)[0], 400)
 
 
+class RespostasEResumo(ServidorHTTP):
+    def test_classificar(self):
+        casos = {
+            "Para de me mandar mensagem": "parar", "Não tenho interesse, obrigado": "parar", "Me remove da lista": "parar",
+            "Pode me ligar amanhã de manhã?": "reuniao", "Vamos marcar uma reunião": "reuniao",
+            "Podemos conversar amanhã?": "reuniao",
+            "Se quiser mandar algo aqui, amanhã mostro pro dono": "interesse",
+            "Já temos site, feito por uma agência": "ja_tem", "Já tenho um, obrigado": "ja_tem",
+            "Quanto custa?": "interesse", "Pode mandar sim": "interesse", "Tenho interesse": "interesse",
+            "Quem fala?": "duvida", "Do que se trata": "duvida",
+            "Bom dia": "outro", "👍": "outro", "Para que serve isso?": "duvida",
+        }
+        for texto, esperado in casos.items():
+            self.assertEqual(srv.classificar(texto)[0], esperado, texto)
+
+    def resposta(self, lid, texto, status="respondeu", t=None):
+        srv.leads[lid]["status"] = status
+        srv.mensagens[f"M{lid}"] = {"id": f"M{lid}", "lead_id": lid, "texto": "Oi", "enviado_em": time.time() - 3600,
+                                    "status": "READ", "chat_jid": None,
+                                    "respostas": [{"id": f"R{lid}", "t": t or time.time() - 60, "texto": texto}]}
+
+    def test_respostas_para_tratar(self):
+        self.resposta("A", "Quanto custa?")
+        self.resposta("B", "Pare", t=time.time() - 30)
+        self.resposta("C", "Vamos marcar", status="reuniao")      # já tratado
+        self.resposta("D", "Quero sim", status="descartado")      # já tratado
+        _, r = self.req("GET", "/api/respostas", navegador=False)
+        self.assertEqual([(x["lead_id"], x["classe"], x["acao"]) for x in r],
+                         [("B", "parar", "bloquear"), ("A", "interesse", "responder")])
+        self.assertEqual(srv.leads["B"]["status"], "respondeu")   # só sugere, não muda nada
+
+    def test_resumo(self):
+        self.resposta("A", "Quanto custa?")
+        self.resposta("B", "Pare")
+        srv.criar_rascunho("C", "Oi C")
+        _, r = self.req("GET", "/api/resumo", navegador=False)
+        self.assertEqual((r["respostas_hoje"], r["para_tratar"], r["pediram_parar"], r["rascunhos_pendentes"]), (2, 2, 1, 1))
+        self.assertIn("Bloquear 1 número", r["afazer"][0])
+        self.assertTrue(any("Responder 1 lead" in x and "Lead A" in x for x in r["afazer"]))
+        self.assertTrue(any("Aprovar 1 rascunho" in x for x in r["afazer"]))
+
+
 class Backup(Base):
     def setUp(self):
         super().setUp()

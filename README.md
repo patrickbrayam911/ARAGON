@@ -120,6 +120,12 @@ O servidor só aceita envio vindo da página do painel: o navegador marca isso s
 
 Rotas: `GET /api/candidatos?tipo=primeiro|followup&n=20`, `POST /api/rascunhos` (`itens`), `POST /api/rascunhos/gerar`, `GET /api/rascunhos`, `PATCH /api/rascunhos/{id}`, `POST /api/rascunhos/{id}/descartar`. Rascunhos ficam em `painel/dados/rascunhos.json`.
 
+### Rotina do dia, respostas e buscas agendadas
+
+- **Hoje** (no Início): enviados e quanto ainda cabe, respostas, rascunhos, follow-ups prontos e a lista **O que fazer agora** (bloquear quem pediu para parar, conferir envios incertos, responder interessados, aprovar rascunhos, preparar a lista ou buscar mais leads). Rota: `GET /api/resumo`.
+- **Respostas para tratar** (na aba Mensagens): cada resposta ganha uma classificação sugerida a partir do texto (Quer conversar, Interessado, Pergunta, Já tem fornecedor, Pediu para parar) e um próximo passo. É só sugestão: nada muda até você clicar em **Marcar Reunião**, **Descartar** ou **Responder no WhatsApp**. Rota: `GET /api/respostas`.
+- **Buscas agendadas**: em **Nova busca**, marque **Repetir esta busca toda semana** e escolha os dias e a hora. A busca entra na mesma fila (uma por vez) e roda uma vez por dia marcado; se o computador estiver desligado na hora, roda quando o painel subir no mesmo dia. A lista fica em **Buscas**, com pausar e apagar. Rotas: `GET/POST /api/agendas`, `PATCH/DELETE /api/agendas/{id}`.
+
 ### Follow-up único
 
 Quem não respondeu a primeira mensagem pode receber **uma** segunda mensagem, uma vez só. Na fila, escolha **Tipo de fila → Follow-up**. Entra quem:
@@ -175,7 +181,7 @@ Para isso, a Evolution guarda no Postgres local **todas as mensagens do número 
 Os testes rodam offline, só com a biblioteca padrão do Python. Os do painel simulam a Evolution API e usam uma pasta temporária, sem tocar em `painel/dados/`.
 
 ```bash
-python3 painel/test_painel.py      # painel: mensagens, limite diário, envio incerto, lead manual, edição de lead, bloqueio, filtro sem site, backup, follow-up, desempenho, rascunhos, envio só pelo navegador
+python3 painel/test_painel.py      # painel: mensagens, limite diário, envio incerto, lead manual, edição de lead, bloqueio, filtro sem site, backup, follow-up, desempenho, rascunhos, envio só pelo navegador, agendas, respostas, resumo
 python3 scripts/test_scrape.py     # scraper
 ```
 

@@ -436,6 +436,7 @@ VIEWS.inicio = async () => {
   }
   let d; try{ d = await api("/api/inicio"); }catch{ return; }
   if(rota().v!=="inicio" || !$("#ini")) return;
+  carregaResumo();
   const ativas = S.buscas.filter(b=>b.estado==="rodando"||b.estado==="na_fila");
   const blocoAtivas = ativas.length ? `<div class="card ${primeira?"fade":""}" style="margin-bottom:16px"><div class="card-b">${ativas.map(b=>`
       <a href="#/buscas/${b.id}" style="color:inherit;text-decoration:none;display:block"><div class="row" style="margin-bottom:8px;flex-wrap:wrap"><span class="pill e-${b.estado}">${ESTADO[b.estado]}</span><b>${esc(b.parametros.nichos.join(", "))}</b><span class="muted sm">· ${esc(localB(b))}</span><span class="muted sm" style="margin-left:auto">${esc(b.etapa)}</span></div>${barraB(b)}</a>`).join('<div class="sep"></div>')}</div></div>` : "";
@@ -448,7 +449,7 @@ VIEWS.inicio = async () => {
   const acum = s => etapas.slice(etapas.indexOf(s)).reduce((a,k)=>a+st[k],0); // quantos chegaram pelo menos até esta etapa
   const hb = arr => arr.length ? `<div class="hb">${arr.map(([k,n])=>`<div class="hb-r"><div><div class="lab"><span>${esc(k)}</span></div><div class="bar"><i style="width:${n/arr[0][1]*100}%"></i></div></div><div class="num sm" style="text-align:right">${fN(n)}</div></div>`).join("")}</div>` : `<div class="muted sm">Sem dados.</div>`;
   const icEv = {whatsapp:"wa",status:"flag",nota:"note",ligacao:"phone",email:"mail",resposta:"msg"};
-  $("#ini").innerHTML = blocoAtivas + `
+  $("#ini").innerHTML = blocoAtivas + `<div id="hoje" style="margin-bottom:16px">${hojeHtml()}</div>
     <div class="grid g4 ${F}">
       ${kpi("Leads na base", fN(d.total), `+${fN(d.novos_semana)} nesta semana`, "users", "var(--accent)", "var(--accent-soft)")}
       ${kpi("Com WhatsApp", fN(d.com_whatsapp), `${fPct(d.com_whatsapp,d.total)} da base`, "wa", "var(--wa)", "var(--green-soft)")}
@@ -961,6 +962,7 @@ VIEWS.envios = async () => {
     <div class="grid fade" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:16px">${kpis.map(([l,n,i])=>`<div class="card kpi"><div class="l">${ic(i)}${l}</div><div class="n num">${fN(n)}</div>${l!=="Enviadas"&&ms.length?`<div class="s">${fPct(n,ms.length)}</div>`:""}</div>`).join("")}</div>
     ${incertas.length?`<div class="card fade" style="margin-bottom:16px;border-color:var(--warn)"><div class="card-b"><b>${fN(incertas.length)} ${incertas.length>1?"envios ficaram":"envio ficou"} com resultado incerto.</b> A Evolution não respondeu a tempo. Confira no WhatsApp e marque se a mensagem saiu. Enquanto isso, o lead fica bloqueado para novo envio e o envio conta no limite do dia.</div></div>`:""}
     ${pedidos.length?`<div class="card fade" style="margin-bottom:16px;border-color:var(--err)"><div class="card-b"><b>${fN(pedidos.length)} ${pedidos.length>1?"leads pediram":"lead pediu"} para não receber mais mensagens.</b> Confira a resposta e clique em <b>Descartar e bloquear</b>: o número não recebe mais mensagens, mesmo que volte numa busca nova.</div></div>`:""}
+    <div id="tratar"></div>
     <div class="card fade">${!ms.length?`<div class="empty" style="padding:60px 20px"><div class="ic">${ic("msg")}</div><b>Nenhuma mensagem enviada pelo painel ainda</b>Os envios feitos pela fila aparecem aqui, com entrega, leitura e respostas.</div>`:
     `<div class="twrap"><table class="t"><thead><tr><th>Lead</th><th>Mensagem</th><th>Enviada</th><th>Situação</th><th>Resposta</th><th></th></tr></thead><tbody>
     ${ms.map(m=>{ const ult = m.respostas[m.respostas.length-1];
@@ -972,6 +974,7 @@ VIEWS.envios = async () => {
         <td style="text-align:right;white-space:nowrap">${m.rotulo==="incerta"?`<button class="btn sm" data-inc="${esc(m.id)}" data-saiu="1">${ic("check")}Saiu</button> <button class="btn sm" data-inc="${esc(m.id)}" data-saiu="0">${ic("x")}Não saiu</button>`:""}${m.optout&&m.lead.status!=="descartado"?`<button class="btn sm danger" data-desc="${esc(m.id)}">${ic("x")}Descartar e bloquear</button>`:""}</td></tr>`; }).join("")}
     </tbody></table></div>`}</div>`;
   $$("tr[data-l]").forEach(tr => tr.onclick = e => { if(!e.target.closest("button")) abreLead(tr.dataset.l); });
+  desenhaTratar();
   $$("[data-inc]").forEach(b => b.onclick = async () => {
     const saiu = b.dataset.saiu==="1", m = ms.find(x=>x.id===b.dataset.inc); if(!m) return;
     if(!confirma("inc"+m.id+saiu, saiu ? `Confirmar que a mensagem para ${m.lead.nome} saiu?` : `Confirmar que a mensagem para ${m.lead.nome} NÃO saiu? Ela deixa de contar no limite e o lead volta para a fila.`)) return;
@@ -986,6 +989,52 @@ VIEWS.envios = async () => {
   });
 };
 setInterval(() => { if(!document.hidden && !leadAberto && rota().v==="envios") VIEWS.envios(); }, 15000);
+
+// ═════════════ HOJE (resumo do dia) ═════════════
+function hojeHtml(){
+  const r = S.resumo; if(!r) return "";
+  const n = (v, l) => `<div><div class="xs muted">${l}</div><div style="font-size:20px;font-weight:700" class="num">${fN(v)}</div></div>`;
+  return `<div class="card"><div class="card-h"><h3>Hoje</h3><span class="muted sm" style="margin-left:auto">${r.dia.split("-").reverse().join("/")}</span></div><div class="card-b">
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:${r.afazer.length?14:0}px">
+      ${n(r.enviados_hoje, `Enviados (de ${r.limite})`)}${n(r.respostas_hoje, "Respostas hoje")}${n(r.para_tratar, "Para tratar")}${n(r.rascunhos_pendentes, "Rascunhos")}${n(r.followups_prontos, "Follow-ups prontos")}${n(r.novos_leads_hoje, "Leads novos hoje")}
+    </div>
+    ${r.afazer.length?`<div class="sm"><b>O que fazer agora</b><ol style="margin:6px 0 0;padding-left:20px">${r.afazer.map(a=>`<li style="margin:3px 0">${esc(a)}</li>`).join("")}</ol></div>`:`<div class="muted sm">Nada pendente por agora.</div>`}
+  </div></div>`;
+}
+async function carregaResumo(){
+  try{ S.resumo = await api("/api/resumo"); }catch{ return; }
+  const box = $("#hoje"); if(box) box.innerHTML = hojeHtml();
+}
+
+// ═════════════ RESPOSTAS PARA TRATAR ═════════════
+async function desenhaTratar(){
+  const box = $("#tratar"); if(!box) return;
+  let rs; try{ rs = (await api("/api/respostas")).filter(x => x.classe !== "parar"); }catch{ return; }
+  if(!$("#tratar")) return;
+  if(!rs.length){ box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="card fade" style="margin-bottom:16px"><div class="card-h"><h3>Respostas para tratar (${rs.length})</h3></div>
+    <div class="card-b sm muted" style="padding-bottom:4px">A classificação é uma sugestão a partir do texto. Nada muda até você clicar.</div>
+    <div class="card-b sm" style="padding-top:0">${rs.map(x => { const l = S.map[x.lead_id] || {};
+      return `<div style="padding:12px 0;border-top:1px solid var(--line)">
+        <div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(x.nome)}</b><span class="pill nodot">${esc(x.rotulo)}</span><span class="xs muted" style="margin-left:auto">${fData(x.t)}</span></div>
+        <div style="margin:6px 0;white-space:pre-wrap">“${esc(x.resposta)}”</div>
+        <div class="xs muted" style="margin-bottom:8px">${esc(x.dica)}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          ${l.whatsapp?`<a class="btn sm" href="https://wa.me/${esc(l.whatsapp)}" target="_blank" rel="noopener">${ic("wa")}Responder no WhatsApp</a>`:""}
+          ${x.classe!=="ja_tem"?`<button class="btn sm" data-tr="${esc(x.lead_id)}" data-st="reuniao">Marcar Reunião</button>`:""}
+          ${x.classe==="ja_tem"?`<button class="btn sm danger" data-tr="${esc(x.lead_id)}" data-st="descartado">Descartar</button>`:""}
+          <button class="btn sm" data-ficha="${esc(x.lead_id)}">Abrir ficha</button>
+        </div></div>`; }).join("")}</div></div>`;
+  $$("[data-ficha]").forEach(b => b.onclick = () => abreLead(b.dataset.ficha));
+  $$("[data-tr]").forEach(b => b.onclick = async () => {
+    const st = b.dataset.st, lid = b.dataset.tr;
+    try{
+      await api(`/api/leads/${encodeURIComponent(lid)}`,{method:"PATCH",body:{status:st}});
+      if(st==="descartado") await api(`/api/leads/${encodeURIComponent(lid)}/evento`,{method:"POST",body:{tipo:"nota",txt:"Respondeu que já tem site ou fornecedor"}});
+      await carregaLeads(); toast(st==="reuniao"?"Movido para Reunião":"Lead descartado"); desenhaTratar();
+    }catch(err){ toast(err.message); }
+  });
+}
 
 // ═════════════ APROVAR ENVIOS ═════════════
 // Rascunhos preparados pelo agente (API) ou pelo botão Gerar. Nada sai sem o clique em
