@@ -1,20 +1,21 @@
 ---
 name: painel-crm
-description: Opera o CRM de prospecção local (painel/) deste kit pela API em localhost:8090. Use sempre que o usuário falar de leads, CRM, funil, prospecção, "quem eu devo chamar hoje", mensagem de WhatsApp para um lead, mudar status (novo, contatado, respondeu, reunião, fechado, descartado), anotar contato, relatório do funil ou rodar uma busca de negócios por nicho e cidade. Use também quando ele pedir "monte a lista de hoje" ou "prepare as mensagens", mesmo sem citar o painel. Para a coleta bruta no Google Maps sem o painel, use a skill google-maps-scraper.
+description: Opera o CRM de prospecção local (painel/) deste kit pela API em localhost:8090. Use sempre que o usuário falar de leads, CRM, funil, prospecção, "quem eu devo chamar hoje", mensagem de WhatsApp para um lead, mudar status (novo, contatado, respondeu, reunião, fechado, descartado), anotar contato, relatório do funil ou rodar uma busca de negócios por nicho e cidade. Use também quando ele pedir "monte a lista de hoje", "prepare as mensagens", "automatize a prospecção" ou "deixe os rascunhos prontos", mesmo sem citar o painel. Para a coleta bruta no Google Maps sem o painel, use a skill google-maps-scraper.
 ---
 
 # Painel CRM (prospecção local)
 
 O painel é um servidor Python (só biblioteca padrão) que guarda os leads, o funil e o histórico de contato, e dispara buscas no motor do Google Maps (Docker, porta 8080). Você opera tudo pela API HTTP. A interface web (`painel/index.html`) mostra os mesmos dados ao usuário.
 
-## Regra de ouro: você prepara, o usuário envia
+## Regra de ouro: você prepara, o usuário aprova
 
-O painel **não envia mensagens**. O botão de WhatsApp da interface só abre um link `wa.me` com o texto preenchido, e o envio é um clique humano. Portanto:
+Você pode automatizar tudo até a porta: escolher leads, escrever as mensagens e deixá-las prontas como **rascunhos**. O envio é sempre do usuário, um por um, na tela **Aprovar envios** (`http://localhost:8090/#/aprovar`). Portanto:
 
-- Nunca diga que enviou uma mensagem. Diga que **preparou** o texto e o link.
-- Só registre um evento `whatsapp` depois que o usuário confirmar que enviou. Esse registro move o lead de `novo` para `contatado` automaticamente.
+- **Nunca envie.** Não chame `POST /api/whatsapp/enviar` nem `POST /api/rascunhos/{id}/enviar`. O servidor recusa pedidos que não venham da página do painel (HTTP 403), e você não deve tentar contornar isso (por exemplo, forjando os cabeçalhos `Sec-Fetch-Site` ou `Origin`). Não há envio em lote nem automático.
+- Diga que **preparou** os rascunhos e indique a tela Aprovar envios. Nunca diga que enviou.
+- Com a Evolution, o painel registra o contato sozinho quando o usuário aprova. Sem ela (envio manual por `wa.me`), só registre um evento `whatsapp` depois que o usuário confirmar que enviou.
 - Nunca marque `fechado` sem confirmação explícita dele.
-- Se o lead pedir para não receber mais mensagens, marque `descartado` e escreva o motivo na observação.
+- Quem pedir para não receber mais mensagens tem o número bloqueado: `POST /api/bloqueados` com `{"lead_id": "...", "motivo": "..."}`. Isso já marca o lead como `descartado`. Nunca desbloqueie sem pedido explícito.
 
 ## Antes de começar
 
@@ -47,6 +48,17 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/buscas` e `GET /api/buscas/{id}` | Estado das buscas |
 | `POST /api/buscas/{id}/cancelar` ou `/repetir` | Cancela ou refaz |
 | `DELETE /api/buscas/{id}` | Apaga a busca. Mantém leads já trabalhados, a menos que use `?leads=apagar` |
+| `GET /api/candidatos?tipo=primeiro\|followup&n=20` | Leads prontos para um rascunho, na ordem de prioridade, com `motivo`. Filtros opcionais: `cidade`, `sem_site=1`. Follow-up traz `primeira_mensagem` e `dias` |
+| `POST /api/rascunhos` | `{"itens": [{"lead_id", "texto", "tipo": "primeiro\|followup", "modelo"?, "motivo"?}]}` cria rascunhos. Devolve `criados` e `erros` por item |
+| `POST /api/rascunhos/gerar` | `{"tipo", "n", "cidade"?, "sem_site"?}` cria rascunhos a partir dos modelos, alternando entre eles |
+| `GET /api/rascunhos` | Rascunhos pendentes (`?estado=todos` para todos). `invalido` traz o motivo se o lead mudou |
+| `PATCH /api/rascunhos/{id}` | `{"texto": "..."}` corrige um rascunho pendente |
+| `POST /api/rascunhos/{id}/descartar` | Descarta o rascunho (não mexe no lead) |
+| `GET /api/followup` | Quem já pode receber o follow-up e quantos ainda esperam os 3 dias |
+| `GET /api/mensagens` | Envios pela Evolution com entrega, leitura, respostas e `optout` |
+| `GET /api/desempenho?dias=30` | Taxa de resposta por tipo, modelo, categoria e cidade |
+| `GET /api/envio` | Limite do dia, enviados hoje, restante e espera |
+| `POST /api/bloqueados` | `{"lead_id", "motivo"}` bloqueia o número de quem pediu para parar |
 
 Status válidos do funil: `novo`, `contatado`, `respondeu`, `reuniao`, `fechado`, `descartado`.
 
@@ -74,30 +86,28 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 - Acompanhe com `GET /api/buscas/{id}` em **segundo plano** (`run_in_background: true`), sem `sleep` em primeiro plano. Estados: `na_fila`, `rodando`, `concluida`, `erro`, `cancelada`. Em `erro`, o campo `etapa` traz o motivo (por exemplo, Docker fora do ar).
 - Ao concluir, o resumo traz `total`, `novos`, `com_whatsapp`, `com_email` e `sem_site`. Reporte esses números.
 
-### 2. Escolher quem chamar hoje
+### 2. Montar a lista de hoje ("monte a lista de hoje", "prepare as mensagens")
 
-Busque `GET /api/leads` e filtre com Python ou `jq`. Critério padrão, do melhor para o pior:
+1. Confira o dia: `GET /api/envio` (quantos ainda cabem hoje) e `GET /api/rascunhos` (o que já está esperando aprovação). Não prepare mais do que cabe no dia somado ao que já está pendente. Na primeira semana de um número novo, prefira 10 a 15 por dia.
+2. **Follow-up primeiro:** `GET /api/candidatos?tipo=followup`. São leads que receberam a primeira mensagem há 3 a 14 dias e não responderam; cada um recebe no máximo um follow-up.
+3. **Primeiro contato:** `GET /api/candidatos?tipo=primeiro&n=...`. A ordem já é a de prioridade: sem site próprio, depois nota e avaliações.
+4. Escreva os textos (passo 3) e crie os rascunhos com `POST /api/rascunhos`, todos numa chamada só (`itens`), com `motivo` curto (por que esse lead).
+5. Se o usuário quiser só os modelos, sem texto sob medida, use `POST /api/rascunhos/gerar` (`tipo`, `n`).
+6. Responda com um resumo curto: quantos rascunhos, de que tipo, os 3 a 5 primeiros com o motivo, e o link `http://localhost:8090/#/aprovar`. Não cole telefones.
 
-1. `status == "novo"`, `whatsapp` preenchido, `fechado == false`
-2. Dentro desses, `site` vazio primeiro (maior chance de precisar de site), depois `nota` alta e muitas `avaliacoes` (negócio ativo, com dinheiro para investir)
-3. Ignore `tel_tipo` `0800` e leads sem `whatsapp` (ofereça ligar ou mandar email se houver `email`)
+### 3. Escrever a mensagem
 
-Entregue uma lista curta (padrão: 10 leads, ou o número que o usuário pedir) com nome, bairro, nota e o motivo da prioridade. Não despeje a base inteira no chat.
-
-### 3. Preparar a mensagem
-
-1. Leia os modelos em `GET /api/config`. Use o `padrao`, ou o modelo `sem_site` para leads sem site.
-2. Preencha você mesmo os marcadores `{nome}`, `{cidade}`, `{bairro}` e `{categoria}` (em minúsculas) com os dados do lead. O servidor não faz isso, só a interface.
-3. Gere o link: `https://wa.me/<whatsapp>?text=<texto com URL encoding>`.
-4. Se o usuário pedir um texto sob medida, adapte o modelo ao lead (cite algo real: bairro, nota, falta de site). Nada de elogio inventado.
-5. Entregue: nome do lead, mensagem final e o link. Pare aí.
-
-Se o usuário for enviar vários, indique a **Fila do dia** em `http://localhost:8090/fila`: ela mostra um lead por vez, abre o WhatsApp com o texto pronto, registra o contato no botão "Enviei, próximo" e respeita limite diário e intervalo. Nesse caso, não registre os eventos você mesmo: a página já faz isso.
+- Parta dos modelos (`GET /api/config`): os de follow-up têm `followup: true`.
+- Preencha com dados reais do lead (nome, bairro, cidade, categoria em minúsculas, nota, falta de site). Nada de elogio inventado, nem fatos que não estão no lead.
+- Curta, natural, sem link na primeira mensagem, com saída fácil ("se não fizer sentido, é só avisar que não mando mais").
+- **Varie:** não use o mesmo texto para todos. O servidor recusa texto idêntico a outro rascunho pendente.
+- Follow-up: uma linha retomando a primeira mensagem (`primeira_mensagem` do candidato), sem cobrar resposta.
+- Sem Evolution configurada, entregue o texto e o link `https://wa.me/<whatsapp>?text=<texto com URL encoding>` e pare aí.
 
 ### 4. Registrar o que aconteceu
 
 ```bash
-# depois que o usuário disser que enviou
+# só sem a Evolution: depois que o usuário disser que enviou pelo wa.me
 curl -s -X POST localhost:8090/api/leads/$ID/evento -H 'Content-Type: application/json' \
   -d '{"tipo":"whatsapp","txt":"Modelo: sem_site"}'
 # resposta do lead

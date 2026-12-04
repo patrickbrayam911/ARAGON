@@ -110,6 +110,16 @@ O QR e a sessão dão acesso à sua conta: não os compartilhe e não exponha a 
 - **Registro só com sucesso:** o contato entra no histórico do lead apenas quando a Evolution confirma o envio.
 - **Envio incerto:** se a Evolution não responder a tempo, a mensagem pode ter saído. O envio conta no limite, aparece como "incerta" na aba **Mensagens** e o lead fica bloqueado até você conferir no WhatsApp e marcar **Saiu** ou **Não saiu**.
 
+### Aprovar envios (automação com agente)
+
+Um agente (o Claude Code, por exemplo, com a skill `painel-crm`) pode fazer a rotina inteira: escolher os leads com melhor chance, escrever mensagens personalizadas e deixá-las como **rascunhos**. Peça algo como "monte a lista de hoje". Sem agente, o botão **Gerar rascunhos** faz o mesmo a partir dos seus modelos, alternando entre eles.
+
+O envio continua sendo seu: na tela **Prospecção → Aprovar envios**, cada rascunho aparece com o lead, o motivo da escolha e o texto editável. **Aprovar e enviar** manda aquela mensagem, com as mesmas travas da fila (limite diário, intervalo, um envio por vez). **Pular** deixa para depois e **Descartar rascunho** apaga o texto sem mexer no lead.
+
+O servidor só aceita envio vindo da página do painel: o navegador marca isso sozinho, e scripts, agentes ou outros sites não. Assim a automação vai até a porta, mas nenhuma mensagem sai sem o clique de uma pessoa.
+
+Rotas: `GET /api/candidatos?tipo=primeiro|followup&n=20`, `POST /api/rascunhos` (`itens`), `POST /api/rascunhos/gerar`, `GET /api/rascunhos`, `PATCH /api/rascunhos/{id}`, `POST /api/rascunhos/{id}/descartar`. Rascunhos ficam em `painel/dados/rascunhos.json`.
+
 ### Follow-up único
 
 Quem não respondeu a primeira mensagem pode receber **uma** segunda mensagem, uma vez só. Na fila, escolha **Tipo de fila → Follow-up**. Entra quem:
@@ -165,7 +175,7 @@ Para isso, a Evolution guarda no Postgres local **todas as mensagens do número 
 Os testes rodam offline, só com a biblioteca padrão do Python. Os do painel simulam a Evolution API e usam uma pasta temporária, sem tocar em `painel/dados/`.
 
 ```bash
-python3 painel/test_painel.py      # painel: mensagens, limite diário, envio incerto, lead manual, edição de lead, bloqueio, filtro sem site, backup, follow-up, desempenho
+python3 painel/test_painel.py      # painel: mensagens, limite diário, envio incerto, lead manual, edição de lead, bloqueio, filtro sem site, backup, follow-up, desempenho, rascunhos, envio só pelo navegador
 python3 scripts/test_scrape.py     # scraper
 ```
 

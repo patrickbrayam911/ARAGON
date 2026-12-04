@@ -29,7 +29,7 @@ A fila de envio manual fica em `http://localhost:8090/fila` (precisa de `painel/
 
 ## Regras que não podem falhar
 
-- **Envio WhatsApp individual e confirmado.** Sem integração, o painel prepara o link `wa.me`; o usuário envia e confirma. Com Evolution API configurada, a fila pode enviar mensagem individual somente após revisão e confirmação explícita. Nunca há lote ou envio automático. Só registre contato após confirmação do usuário ou sucesso retornado pela API.
+- **Envio WhatsApp individual e confirmado.** Sem integração, o painel prepara o link `wa.me`; o usuário envia e confirma. Com Evolution API configurada, a fila pode enviar mensagem individual somente após revisão e confirmação explícita. Nunca há lote ou envio automático. Para automatizar, o agente prepara **rascunhos** (`POST /api/rascunhos`) e o usuário aprova cada um na tela Aprovar envios; o servidor recusa envio que não venha da página do painel, e o agente nunca tenta contornar isso. Só registre contato após confirmação do usuário ou sucesso retornado pela API.
 - **Funil:** nunca marque `fechado` sem confirmação. Quem pedir para parar de receber mensagem tem o número bloqueado (`POST /api/bloqueados` com `lead_id` e `motivo`), o que já marca `descartado` com o motivo em `obs`. Nunca desbloqueie sem pedido explícito do usuário.
 - **Uma busca por vez.** A fila do painel é sequencial de propósito. Buscas em paralelo aumentam o risco de o Google bloquear o IP.
 - **Busca grande** (`completa`, `cidade`, muitos nichos): avise uma vez sobre tempo e risco de limitação do IP, depois prossiga sem pedir confirmação. Recuse só uso claramente abusivo (vigiar pessoas, spam).

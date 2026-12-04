@@ -17,10 +17,11 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "evolution_request")}
-        srv.ARQ_MSGS, srv.ARQ_LEADS, srv.ARQ_CONFIG, srv.ARQ_BLOQ = (
-            os.path.join(self.tmp, n) for n in ("m.json", "l.json", "c.json", "b.json"))
+        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "ARQ_RASC", "evolution_request")}
+        srv.ARQ_MSGS, srv.ARQ_LEADS, srv.ARQ_CONFIG, srv.ARQ_BLOQ, srv.ARQ_RASC = (
+            os.path.join(self.tmp, n) for n in ("m.json", "l.json", "c.json", "b.json", "r.json"))
         srv.leads.clear(); srv.mensagens.clear(); srv.whatsapp_envios_ativos.clear(); srv.bloqueados.clear()
+        srv.rascunhos.clear()
         srv.config.clear(); srv.config.update(json.loads(json.dumps(srv.CONFIG_PADRAO)))
         srv.importar_envios_antigos.feito = False
         self.chamadas = []
@@ -171,9 +172,11 @@ class ServidorHTTP(Base):
         self.httpd.shutdown(); self.httpd.server_close()
         super().tearDown()
 
-    def req(self, metodo, path, corpo=None):
+    def req(self, metodo, path, corpo=None, navegador=True):
+        """navegador=True imita a página do painel (o navegador manda Sec-Fetch-Site sozinho)."""
+        cab = {"Content-Type": "application/json"} | ({"Sec-Fetch-Site": "same-origin"} if navegador else {})
         r = urllib.request.Request(self.base + path, json.dumps(corpo).encode() if corpo is not None else None,
-                                   {"Content-Type": "application/json"}, method=metodo)
+                                   cab, method=metodo)
         try:
             with urllib.request.urlopen(r) as f:
                 return f.status, json.loads(f.read())
@@ -187,6 +190,26 @@ class ServidorHTTP(Base):
     def passa_tempo(self, seg):
         for m in srv.mensagens.values():
             m["enviado_em"] -= seg
+
+
+class SoNavegadorEnvia(ServidorHTTP):
+    """Agente ou script (sem os cabeçalhos do navegador) não consegue enviar: só prepara rascunhos."""
+
+    def test_sem_cabecalho_do_navegador_recusa(self):
+        corpo = {"lead_id": "A", "texto": "Oi", "confirmado": True}
+        c, r = self.req("POST", "/api/whatsapp/enviar", corpo, navegador=False)
+        self.assertEqual(c, 403); self.assertIn("rascunhos", r["erro"])
+        self.assertEqual(srv.mensagens, {})
+        self.assertEqual(self.req("POST", "/api/whatsapp/enviar", corpo)[0], 200)
+
+    def test_outro_site_nao_envia(self):
+        r = urllib.request.Request(self.base + "/api/whatsapp/enviar",
+                                   json.dumps({"lead_id": "A", "texto": "Oi", "confirmado": True}).encode(),
+                                   {"Content-Type": "application/json", "Origin": "https://site-malicioso.example",
+                                    "Sec-Fetch-Site": "cross-site"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(r)
+        self.assertEqual(e.exception.code, 403)
 
 
 class LimiteDiario(ServidorHTTP):
@@ -530,6 +553,102 @@ class Desempenho(ServidorHTTP):
         c, d = self.req("GET", "/api/desempenho?dias=7")
         self.assertEqual((c, d["dias"], d["total"]["enviadas"], d["recentes"]), (200, 7, 1, 1))
         self.assertEqual(self.req("GET", "/api/desempenho?dias=x")[1]["dias"], 30)
+
+
+class Rascunhos(ServidorHTTP):
+    """O agente prepara rascunhos pela API; só a tela Aprovar (navegador) envia."""
+
+    def cria(self, *itens):
+        return self.req("POST", "/api/rascunhos", {"itens": list(itens)}, navegador=False)
+
+    def test_agente_cria_mas_nao_envia(self):
+        c, r = self.cria({"lead_id": "A", "texto": "Oi, Lead A!", "motivo": "Sem site, nota 4,9"})
+        self.assertEqual(c, 200)
+        rid = r["criados"][0]["id"]
+        self.assertEqual(r["criados"][0]["estado"], "pendente")
+        c, r = self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True}, navegador=False)
+        self.assertEqual(c, 403)
+        self.assertEqual((srv.mensagens, srv.rascunhos[rid]["estado"]), ({}, "pendente"))
+        # a pessoa aprova na tela, editando o texto
+        c, r = self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True, "texto": "Oi, Lead A! Tudo bem?"})
+        self.assertEqual(c, 200)
+        self.assertEqual(srv.rascunhos[rid]["estado"], "enviado")
+        self.assertTrue(srv.rascunhos[rid]["editado"])
+        self.assertEqual(next(iter(srv.mensagens.values()))["texto"], "Oi, Lead A! Tudo bem?")
+        self.assertEqual(srv.leads["A"]["status"], "contatado")
+        self.assertEqual(self.req("GET", "/api/rascunhos")[1], [])
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True})[0], 404)   # não reenvia
+
+    def test_validacoes(self):
+        srv.leads["B"]["status"] = "contatado"
+        for i in "ABDE":
+            srv.leads[i]["whatsapp"] = f"55489911100{ord(i)}"
+        srv.bloquear("5548991112222", "Pediu para parar", srv.leads["C"])   # só C tem esse número
+        _, r = self.cria({"lead_id": "A", "texto": "Oi A"}, {"lead_id": "A", "texto": "Oi de novo"},
+                         {"lead_id": "B", "texto": "Oi B"}, {"lead_id": "C", "texto": "Oi C"},
+                         {"lead_id": "D", "texto": "Oi A"}, {"lead_id": "E", "texto": ""}, {"lead_id": "X", "texto": "Oi"})
+        self.assertEqual([x["lead_id"] for x in r["criados"]], ["A"])
+        erros = {e["lead_id"]: e["erro"] for e in r["erros"]}
+        self.assertIn("Já existe um rascunho pendente", erros["A"])
+        self.assertIn("só para leads em Novo", erros["B"])
+        self.assertIn("bloqueado", erros["C"])
+        self.assertIn("idêntico", erros["D"])
+        self.assertIn("vazia", erros["E"])
+        self.assertIn("não encontrado", erros["X"])
+
+    def test_editar_e_descartar(self):
+        _, r = self.cria({"lead_id": "A", "texto": "Oi"})
+        rid = r["criados"][0]["id"]
+        self.assertEqual(self.req("PATCH", f"/api/rascunhos/{rid}", {"texto": "Olá"})[1]["texto"], "Olá")
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{rid}/descartar", {}, navegador=False)[0], 200)
+        self.assertEqual(srv.rascunhos[rid]["estado"], "descartado")
+        self.assertEqual(srv.leads["A"]["status"], "novo")   # descartar o rascunho não mexe no lead
+        self.assertEqual(self.cria({"lead_id": "A", "texto": "Oi"})[0], 200)   # pode preparar outro
+
+    def test_rascunho_invalido_depois_de_criado(self):
+        _, r = self.cria({"lead_id": "A", "texto": "Oi"})
+        srv.leads["A"]["status"] = "descartado"
+        self.assertIn("Novo", self.req("GET", "/api/rascunhos")[1][0]["invalido"])
+        c, _ = self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})
+        self.assertEqual(c, 400)
+        self.assertEqual(srv.mensagens, {})
+
+    def test_envio_incerto(self):
+        _, r = self.cria({"lead_id": "A", "texto": "Oi"})
+        self.modo = "timeout"
+        c, _ = self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})
+        self.assertEqual(c, 504)
+        self.assertEqual(srv.rascunhos[r["criados"][0]["id"]]["estado"], "incerto")
+
+    def test_candidatos_e_gerar(self):
+        srv.leads["A"].update(site="https://a.com.br", nota=5, avaliacoes=300, nome="Ateliê A", cidade="Joinville")
+        srv.leads["B"].update(site="", nota=4.5, avaliacoes=10, nome="Barbearia B", cidade="Joinville")
+        srv.leads["C"].update(site="https://instagram.com/c", nota=4.9, avaliacoes=80, nome="Café C", cidade="Joinville")
+        for i in "DE":
+            srv.leads[i]["status"] = "descartado"
+        for i in "ABC":
+            srv.leads[i]["whatsapp"] = f"55479911100{ord(i)}"
+        _, cs = self.req("GET", "/api/candidatos?n=10", navegador=False)
+        self.assertEqual([c["id"] for c in cs], ["C", "B", "A"])   # sem site (Instagram conta como sem site) primeiro
+        self.assertEqual(cs[2]["motivo"], "Tem site · nota 5 (300 avaliações)")
+        _, g = self.req("POST", "/api/rascunhos/gerar", {"n": 10}, navegador=False)
+        por_lead = {r["lead_id"]: r for r in g["criados"]}
+        self.assertEqual(set(por_lead), {"A", "B", "C"})
+        self.assertNotEqual(por_lead["A"]["modelo"], "sem_site")   # quem tem site não recebe o texto de "sem site"
+        self.assertIn("Ateliê A", por_lead["A"]["texto"])
+        self.assertGreater(len({r["modelo"] for r in g["criados"]}), 1)   # alterna modelos
+        self.assertEqual(self.req("GET", "/api/candidatos", navegador=False)[1], [])   # já têm rascunho
+
+    def test_gerar_followup(self):
+        srv.leads["A"]["status"] = "contatado"
+        srv.mensagens["M1"] = {"id": "M1", "lead_id": "A", "texto": "Oi", "enviado_em": time.time() - 4 * 86400,
+                               "status": "DELIVERY_ACK", "respostas": [], "chat_jid": None}
+        _, g = self.req("POST", "/api/rascunhos/gerar", {"tipo": "followup"}, navegador=False)
+        self.assertEqual([(r["lead_id"], r["tipo"]) for r in g["criados"]], [("A", "followup")])
+        self.assertIn(g["criados"][0]["modelo"], ("followup", "followup_curto"))
+        c, _ = self.req("POST", f"/api/rascunhos/{g['criados'][0]['id']}/enviar", {"confirmado": True})
+        self.assertEqual(c, 200)
+        self.assertTrue(any(m.get("followup") for m in srv.mensagens.values()))
 
 
 class Backup(Base):

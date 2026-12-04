@@ -386,7 +386,8 @@ const TAM = {rapida:["Rápida","~20","2 min"], padrao:["Padrão","60–120","5�
 const ESTADO = {na_fila:"Na fila", rodando:"Rodando", concluida:"Concluída", erro:"Erro", cancelada:"Cancelada"};
 
 // ═════════════ estado global ═════════════
-const S = { leads:[], map:{}, buscas:[], config:null, municipios:[] };
+const S = { leads:[], map:{}, buscas:[], config:null, municipios:[], nRasc:0 };
+async function carregaRasc(){ try{ S.nRasc = (await api("/api/rascunhos")).length; }catch{} }
 async function carregaLeads(){ try{ S.leads = await api("/api/leads"); S.map = Object.fromEntries(S.leads.map(l=>[l.id,l])); }catch{} }
 async function carregaBuscas(){
   const antes = Object.fromEntries(S.buscas.map(b=>[b.id,b.estado]));
@@ -399,7 +400,7 @@ function upsertLead(l){ const p = {...l, n_hist:(l.historico||[]).length}; delet
 // ═════════════ navegação ═════════════
 const NAV = [
   ["sec","Visão geral"], ["inicio","Início","home"],
-  ["sec","Prospecção"], ["nova","Nova busca","plus"], ["buscas","Buscas","hist"], ["leads","Leads","users"], ["funil","Funil de vendas","kanban"], ["envios","Mensagens","wa"], ["desempenho","Desempenho","trend"],
+  ["sec","Prospecção"], ["nova","Nova busca","plus"], ["buscas","Buscas","hist"], ["leads","Leads","users"], ["funil","Funil de vendas","kanban"], ["aprovar","Aprovar envios","check"], ["envios","Mensagens","wa"], ["desempenho","Desempenho","trend"],
   ["sec","Ajustes"], ["mensagens","Modelos","msg"], ["config","Configurações","gear"],
 ];
 function rota(){ const h = location.hash.replace(/^#\/?/,"") || "inicio"; const [v, ...r] = h.split("/"); return {v, arg:r.join("/")}; }
@@ -408,6 +409,7 @@ function renderNav(){
   $("#nav").innerHTML = NAV.map(n => n[0]==="sec" ? `<div class="nav-sec">${n[1]}</div>` :
     `<a href="#/${n[0]}" class="${v===n[0]?"on":""}">${ic(n[2])}${n[1]}
       ${n[0]==="buscas"&&ativas?`<span class="badge pulse">${ativas}</span>`:""}
+      ${n[0]==="aprovar"&&S.nRasc?`<span class="badge">${fN(S.nRasc)}</span>`:""}
       ${n[0]==="leads"&&S.leads.length?`<span class="badge" style="background:var(--side-2);color:var(--muted)">${fN(S.leads.length)}</span>`:""}</a>`).join("");
 }
 function crumbs(parts){ $("#crumbs").innerHTML = parts.map((p,i)=> i<parts.length-1 ? (p[1]?`<a href="${p[1]}">${esc(p[0])}</a>`:`<span>${esc(p[0])}</span>`)+`<span>/</span>` : `<b>${esc(p[0])}</b>`).join(""); }
@@ -945,6 +947,89 @@ VIEWS.envios = async () => {
 };
 setInterval(() => { if(!document.hidden && !leadAberto && rota().v==="envios") VIEWS.envios(); }, 15000);
 
+// ═════════════ APROVAR ENVIOS ═════════════
+// Rascunhos preparados pelo agente (API) ou pelo botão Gerar. Nada sai sem o clique em
+// "Aprovar e enviar" aqui: o servidor recusa envio que não venha desta página.
+const AP = { pulados: [], tick: null };
+VIEWS.aprovar = async () => {
+  crumbs([["Prospecção","#/buscas"],["Aprovar envios"]]);
+  clearInterval(AP.tick);
+  let rs, env, wa;
+  try{ [rs, env, wa] = await Promise.all([api("/api/rascunhos"), api("/api/envio"), api("/api/whatsapp/estado").catch(()=>({conectado:false}))]); }
+  catch(err){ $("#page").innerHTML = `<div class="card"><div class="empty"><b>Não consegui carregar</b>${esc(err.message)}</div></div>`; return; }
+  if(rota().v!=="aprovar") return;
+  S.nRasc = rs.length; renderNav();
+  const envEm = Date.now();
+  rs.sort((a,b) => AP.pulados.indexOf(a.id) - AP.pulados.indexOf(b.id));   // pulados vão para o fim
+  const r = rs[0], prox = rs.slice(1, 8);
+  const gerar = `<div class="row" style="gap:8px;flex-wrap:wrap">
+      <select class="in" id="gTipo" style="width:auto"><option value="primeiro">Primeiro contato</option><option value="followup">Follow-up</option></select>
+      <input class="in" id="gN" type="number" min="1" max="50" value="10" style="width:80px" aria-label="Quantos">
+      <button class="btn" id="gBtn">${ic("spark")}Gerar rascunhos</button></div>`;
+  $("#page").innerHTML = `<div class="ph"><div><h1>Aprovar envios</h1><p>Mensagens preparadas pelo agente ou pelos seus modelos. Cada uma só sai quando você aprova. Hoje: <b>${env.enviados_hoje} de ${env.limite}</b> envios.</p></div>
+    <div class="acts">${gerar}</div></div>
+    ${!wa.conectado?`<div class="note err" style="margin-bottom:16px">${ic("flag")}<span><b>WhatsApp desconectado.</b> Conecte pela <a href="/fila">fila de envio</a> (botão Conectar WhatsApp) antes de aprovar.</span></div>`:""}
+    ${!r ? `<div class="card"><div class="empty" style="padding:60px 20px"><div class="ic">${ic("check")}</div><b>Nenhum rascunho esperando aprovação</b>Peça ao agente "monte a lista de hoje" ou use <b>Gerar rascunhos</b> acima: os leads com melhor chance recebem um texto a partir dos seus modelos, alternando entre eles.</div></div>` : `
+    <div class="grid" style="grid-template-columns:${innerWidth<900?"1fr":"minmax(0,1fr) 320px"};align-items:start">
+      <div class="card fade"><div class="card-b" style="padding:20px 22px">
+        <div class="xs muted" style="margin-bottom:6px">Rascunho 1 de ${rs.length}</div>
+        <h2 style="margin:0 0 2px;font-size:22px">${esc(r.lead.nome)}</h2>
+        <div class="muted sm" style="margin-bottom:10px">${esc([r.lead.categoria, r.lead.bairro, r.lead.cidade].filter(Boolean).join(" · "))}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:14px">
+          <span class="pill nodot">${r.tipo==="followup"?"Follow-up":"Primeiro contato"}</span>
+          <span class="pill nodot">${r.origem==="agente"?"Preparado pelo agente":"Gerado pelo modelo"}</span>
+          ${r.motivo?`<span class="pill nodot">${esc(r.motivo)}</span>`:""}
+          ${r.lead.maps?`<a class="pill nodot" href="${esc(r.lead.maps)}" target="_blank" rel="noopener">Ver no Maps</a>`:""}
+        </div>
+        ${r.invalido?`<div class="note err" style="margin-bottom:12px">${ic("flag")}<span><b>Este rascunho não pode mais ser enviado.</b> ${esc(r.invalido)} Descarte o rascunho.</span></div>`:""}
+        <label class="lbl" for="apTxt" style="margin-top:0">Mensagem (edite à vontade antes de aprovar)</label>
+        <textarea class="in" id="apTxt" rows="6">${esc(r.texto)}</textarea>
+        <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
+          <button class="btn pri" id="apEnv" ${r.invalido||!wa.conectado?"disabled":""}>${ic("wa")}Aprovar e enviar</button>
+          <button class="btn" id="apPula">Pular</button>
+          <button class="btn danger" id="apDesc">${ic("x")}Descartar rascunho</button>
+        </div>
+        <div class="xs muted" id="apAviso" style="margin-top:10px">Ao aprovar, a mensagem sai pelo seu WhatsApp para ${esc(r.lead.nome)}. Descartar o rascunho não mexe no lead.</div>
+      </div></div>
+      <div class="card fade"><div class="card-h"><h3>Na fila (${rs.length})</h3></div><div class="card-b sm">
+        ${prox.length?prox.map(p=>`<div style="padding:8px 0;border-top:1px solid var(--line)"><b>${esc(p.lead.nome)}</b> <span class="xs muted">${p.tipo==="followup"?"follow-up":""}</span>${p.invalido?` <span class="xs" style="color:var(--err)">inválido</span>`:""}<div class="xs muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.texto)}</div></div>`).join(""):`<span class="muted">Este é o último.</span>`}
+        ${rs.length>prox.length+1?`<div class="xs muted" style="margin-top:8px">e mais ${rs.length-prox.length-1}</div>`:""}
+      </div></div>
+    </div>`}`;
+
+  $("#gBtn").onclick = async e => {
+    e.target.disabled = true;
+    try{ const g = await api("/api/rascunhos/gerar",{method:"POST",body:{tipo:$("#gTipo").value, n:+$("#gN").value||10}});
+      toast(g.criados.length ? `${g.criados.length} rascunhos criados` : (g.erros[0]?.erro || "Nenhum lead disponível para esse tipo agora")); }
+    catch(err){ toast(err.message); }
+    VIEWS.aprovar();
+  };
+  if(!r) return;
+  const btn = $("#apEnv");
+  const atualiza = () => {
+    if(!btn || r.invalido || !wa.conectado) return;
+    const falta = Math.ceil(env.espera - (Date.now()-envEm)/1000);
+    if(env.restante <= 0){ btn.disabled = true; btn.innerHTML = `${ic("wa")}Limite do dia atingido`; return; }
+    btn.disabled = falta > 0;
+    btn.innerHTML = falta > 0 ? `${ic("wa")}Aguarde ${falta}s` : `${ic("wa")}Aprovar e enviar`;
+  };
+  atualiza(); AP.tick = setInterval(() => rota().v==="aprovar" ? atualiza() : clearInterval(AP.tick), 1000);
+  btn.onclick = async () => {
+    btn.disabled = true; clearInterval(AP.tick); btn.innerHTML = `${ic("wa")}Enviando…`;
+    try{ await api(`/api/rascunhos/${r.id}/enviar`,{method:"POST",body:{confirmado:true, texto:$("#apTxt").value}});
+      toast(`Enviado para ${r.lead.nome}`); await carregaLeads(); VIEWS.aprovar(); }
+    catch(err){
+      $("#apAviso").innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`;
+      if(String(err.message).startsWith("Resultado incerto")){ setTimeout(VIEWS.aprovar, 4000); return; }  // saiu da fila; resolver na aba Mensagens
+      btn.disabled = false; btn.innerHTML = `${ic("wa")}Aprovar e enviar`;
+    }
+  };
+  $("#apPula").onclick = () => { AP.pulados = AP.pulados.filter(i=>i!==r.id).concat(r.id); VIEWS.aprovar(); };
+  $("#apDesc").onclick = async () => {
+    try{ await api(`/api/rascunhos/${r.id}/descartar`,{method:"POST"}); toast("Rascunho descartado"); VIEWS.aprovar(); }catch(err){ toast(err.message); }
+  };
+};
+
 // ═════════════ DESEMPENHO ═════════════
 // Taxa de resposta dos envios pela fila. Uma série só (taxa), uma cor só; o número vai sempre escrito.
 let DESEMP_DIAS = 30;
@@ -1146,10 +1231,11 @@ async function tick(){
   else if(concluiu && (v==="leads" || v==="funil")) render();
 }
 (async () => {
-  await Promise.all([carregaBuscas(), carregaLeads(), status(), api("/api/config").then(c=>S.config=c).catch(()=>{})]);
+  await Promise.all([carregaBuscas(), carregaLeads(), status(), carregaRasc(), api("/api/config").then(c=>S.config=c).catch(()=>{})]);
   render();
   setInterval(tick, 3000);
   setInterval(status, 15000);
+  setInterval(async () => { if(document.hidden) return; await carregaRasc(); renderNav(); }, 15000);
 })();
 </script>
 </body>

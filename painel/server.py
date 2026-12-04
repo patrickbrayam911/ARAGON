@@ -45,6 +45,7 @@ ARQ_LEADS = os.path.join(DADOS, "leads.json")
 ARQ_CONFIG = os.path.join(DADOS, "config.json")
 ARQ_MSGS = os.path.join(DADOS, "mensagens.json")   # envios pela Evolution API e respostas
 ARQ_BLOQ = os.path.join(DADOS, "bloqueados.json")  # números que pediram para não receber mensagens
+ARQ_RASC = os.path.join(DADOS, "rascunhos.json")   # mensagens preparadas (agente ou painel) esperando aprovação
 # Backup diário: fora de painel/dados/ e fora do git. Aponte PAINEL_BACKUP_DIR (no .env) para outro
 # disco ou para uma pasta sincronizada se quiser proteção contra perda do HD.
 DIR_BACKUP = os.path.abspath(os.path.expanduser(os.environ.get("PAINEL_BACKUP_DIR") or os.path.join(HERE, "backups")))
@@ -89,6 +90,7 @@ fila_cond = threading.Condition(lock)
 whatsapp_envios_ativos = set()
 mensagens = {}       # key.id da Evolution -> envio acompanhado
 bloqueados = {}      # chave do telefone (55 + DDD + 8 finais) -> registro do bloqueio
+rascunhos = {}       # id -> rascunho (pendente, enviado, incerto, descartado)
 
 
 # ── Persistência ────────────────────────────────────────────────────────────────
@@ -109,6 +111,10 @@ def salvar_leads():
 def salvar_bloqueados():
     with lock:
         _grava(ARQ_BLOQ, bloqueados)
+
+def salvar_rascunhos():
+    with lock:
+        _grava(ARQ_RASC, rascunhos)
 
 def salvar_config():
     with lock:
@@ -200,6 +206,7 @@ def carregar():
     config.update(_le(ARQ_CONFIG, None) or json.loads(json.dumps(CONFIG_PADRAO)))
     mensagens.update(_le(ARQ_MSGS, {}))
     bloqueados.update(_le(ARQ_BLOQ, {}))
+    rascunhos.update(_le(ARQ_RASC, {}))
     for nome in os.listdir(DIR_BUSCAS):
         if nome.endswith(".json"):
             b = _le(os.path.join(DIR_BUSCAS, nome), None)
@@ -208,7 +215,7 @@ def carregar():
     # migra o formato antigo (uma busca por arquivo em dados/, com os leads dentro)
     for nome in os.listdir(DADOS):
         caminho = os.path.join(DADOS, nome)
-        if not nome.endswith(".json") or caminho in (ARQ_LEADS, ARQ_CONFIG, ARQ_MSGS, ARQ_BLOQ):
+        if not nome.endswith(".json") or caminho in (ARQ_LEADS, ARQ_CONFIG, ARQ_MSGS, ARQ_BLOQ, ARQ_RASC):
             continue
         b = _le(caminho, None)
         if not b or "parametros" not in b:
@@ -1018,6 +1025,232 @@ def lista_followup(agora=None):
     return {"dias": FOLLOWUP_DIAS, "prontos": prontos, "aguardando": aguardando}
 
 
+def enviar_whatsapp(lid, texto, followup=False, modelo_id=None):
+    """Envio individual pela Evolution, com todas as travas (bloqueio, elegibilidade, um por vez,
+    incerto, limite e intervalo). Devolve (código HTTP, corpo). Quem chama já tem a confirmação do usuário."""
+    with lock:
+        t = next((t for t in config.get("templates", []) if t["id"] == modelo_id), None)
+    modelo = {"modelo": t["id"], "modelo_nome": t["nome"]} if t else {}
+    with lock:
+        l = leads.get(lid)
+        telefone = re.sub(r"\D", "", str(l.get("whatsapp") or "")) if l else ""
+        elegivel = bool(l and l.get("status") == "novo" and not l.get("fechado"))
+        if l and lead_bloqueado(l):
+            return (403, {"erro": MSG_BLOQUEADO})
+        if followup:
+            motivo = followup_bloqueio(l)
+            if motivo:
+                return (400, {"erro": motivo})
+            elegivel = True
+        if not elegivel or not (10 <= len(telefone) <= 15) or not texto or len(texto) > 2000:
+            return (400, {"erro": "Lead não elegível, telefone ou mensagem inválidos."})
+        if whatsapp_envios_ativos:   # um envio por vez no painel inteiro
+            return (409, {"erro": "Já há um envio em andamento. Aguarde ele terminar."})
+        if incerto_pendente(lid):
+            return (409, {"erro": "O último envio para este lead ficou incerto. Confira no WhatsApp "
+                                             "e resolva na aba Mensagens antes de enviar de novo."})
+        bloqueio = bloqueio_envio()
+        if bloqueio:
+            return (429, {"erro": bloqueio, "envio": estado_envio()})
+        whatsapp_envios_ativos.add(lid)
+    try:
+        if not evolution_estado().get("conectado"):
+            return (409, {"erro": "WhatsApp não conectado."})
+        instancia = urllib.parse.quote(os.environ.get("EVOLUTION_INSTANCE", "aragon"))
+        try:
+            resp = evolution_request("POST", f"/message/sendText/{instancia}",
+                                     {"number": telefone, "text": texto}, timeout=40)
+        except EvolutionTimeout:
+            # A mensagem pode ter saído: conta no limite, aparece como "incerta" na aba
+            # Mensagens e bloqueia novo envio a este lead até o usuário conferir.
+            agora = time.time()
+            with lock:
+                mid = "incerto-" + uuid.uuid4().hex[:12]
+                mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
+                                  "status": "", "status_em": agora, "chat_jid": None, "respostas": [],
+                                  "verificado_em": 0, "incerto": True, "followup": followup} | modelo
+                salvar_mensagens()
+                registrar(l, "nota", ("Follow-up" if followup else "Envio") +
+                          " pelo WhatsApp com resultado incerto (sem resposta da Evolution API)")
+                salvar_leads()
+            return (504, {"erro": "Resultado incerto: a Evolution API não respondeu a tempo. "
+                                             "Confira no WhatsApp se a mensagem saiu antes de tentar de novo.",
+                                     "incerto": True})
+        if not (resp.get("key") or {}).get("id"):
+            return (502, {"erro": "Evolution API não confirmou o envio."})
+        agora = time.time()
+        with lock:
+            mid = resp["key"]["id"]
+            mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
+                              "status": _status_evo(resp.get("status")) or "PENDING", "status_em": agora,
+                              "chat_jid": None, "respostas": [], "verificado_em": 0, "followup": followup} | modelo
+            salvar_mensagens()
+            registrar(l, "whatsapp", "Follow-up enviado pela Evolution API" if followup else "Enviado pela Evolution API")
+            if l["status"] == "novo" and config.get("auto_contatado", True):
+                l["status"] = "contatado"
+                registrar(l, "status", "Status: Contatado")
+            salvar_leads()
+        return (200, {"enviado": True, "envio": estado_envio()})
+    except RuntimeError as e:
+        return (502, {"erro": str(e)})
+    finally:
+        with lock:
+            whatsapp_envios_ativos.discard(lid)
+
+
+MSG_SO_NAVEGADOR = ("O envio de WhatsApp só sai pela tela do painel, com o clique de uma pessoa. "
+                    "Agentes e scripts preparam rascunhos (POST /api/rascunhos); quem aprova é o usuário.")
+
+
+# ── Rascunhos: o agente (ou o painel) prepara, o usuário aprova um por um ───────
+# Rascunho não envia nada. O envio de um rascunho só sai pela tela Aprovar (navegador), com
+# as mesmas travas da fila (enviar_whatsapp). Assim um agente automatiza tudo até a porta.
+RASC_MAX_PENDENTES = 200
+RASC_GUARDAR = 30 * 86400      # rascunhos já resolvidos somem depois de 30 dias
+TIPOS_RASC = ("primeiro", "followup")
+
+
+def score_lead(l):
+    """Sem site próprio primeiro (perfil de rede social conta como sem site), depois nota e avaliações."""
+    return (0 if site_proprio(l.get("site")) else 1000) + (l.get("nota") or 0) * 40 + min(l.get("avaliacoes") or 0, 300) / 3
+
+
+def motivo_lead(l):
+    partes = ["Sem site" if not site_proprio(l.get("site")) else "Tem site"]
+    if l.get("nota"):
+        partes.append(f"nota {str(l['nota']).replace('.', ',')} ({l.get('avaliacoes') or 0} avaliações)")
+    return " · ".join(partes)
+
+
+def pode_rascunho(l, tipo):
+    """None se o lead pode receber um rascunho desse tipo agora; senão, o motivo."""
+    if not l:
+        return "Lead não encontrado."
+    if lead_bloqueado(l):
+        return MSG_BLOQUEADO
+    if tipo == "followup":
+        return followup_bloqueio(l)
+    if l.get("status") != "novo" or l.get("fechado"):
+        return "O primeiro contato é só para leads em Novo."
+    if not 10 <= len(re.sub(r"\D", "", str(l.get("whatsapp") or ""))) <= 15:
+        return "Lead sem WhatsApp."
+    return None
+
+
+def _pendente(lid):
+    return any(r["lead_id"] == lid and r["estado"] == "pendente" for r in rascunhos.values())
+
+
+def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="agente"):
+    """Devolve (rascunho, None) ou (None, erro)."""
+    texto = str(texto or "").strip()
+    if tipo not in TIPOS_RASC:
+        return None, "Tipo inválido: use primeiro ou followup."
+    if not texto or len(texto) > 2000:
+        return None, "Mensagem vazia ou com mais de 2000 caracteres."
+    agora = time.time()
+    with lock:
+        l = leads.get(lid)
+        erro = pode_rascunho(l, tipo)
+        if erro:
+            return None, erro
+        if _pendente(lid):
+            return None, "Já existe um rascunho pendente para este lead."
+        pend = [r for r in rascunhos.values() if r["estado"] == "pendente"]
+        if len(pend) >= RASC_MAX_PENDENTES:
+            return None, f"Já há {RASC_MAX_PENDENTES} rascunhos esperando aprovação. Aprove ou descarte antes de criar mais."
+        if any(r["texto"] == texto for r in pend):
+            return None, "Texto idêntico a outro rascunho pendente. Varie a mensagem."
+        for rid in [k for k, r in rascunhos.items() if r["estado"] != "pendente" and agora - r.get("resolvido_em", agora) > RASC_GUARDAR]:
+            del rascunhos[rid]
+        t = next((t for t in config.get("templates", []) if t["id"] == modelo), None)
+        rid = uuid.uuid4().hex[:12]
+        rascunhos[rid] = {"id": rid, "lead_id": lid, "texto": texto, "tipo": tipo, "modelo": t["id"] if t else None,
+                          "motivo": str(motivo or motivo_lead(l))[:300], "origem": origem if origem in ("agente", "painel") else "agente",
+                          "estado": "pendente", "criado_em": agora}
+        salvar_rascunhos()
+        return rascunhos[rid], None
+
+
+def rascunho_publico(r):
+    l = leads.get(r["lead_id"]) or {}
+    ok = pode_rascunho(l, r["tipo"]) if r["estado"] == "pendente" else None
+    return r | {"lead": {k: l.get(k) for k in ("nome", "categoria", "bairro", "cidade", "uf", "site", "nota", "avaliacoes", "status", "maps")},
+                "invalido": ok}
+
+
+def lista_rascunhos(estado="pendente"):
+    with lock:
+        rs = [r for r in rascunhos.values() if estado == "todos" or r["estado"] == estado]
+        return [rascunho_publico(r) for r in sorted(rs, key=lambda r: r["criado_em"])]
+
+
+def candidatos(tipo="primeiro", n=20, cidade="", sem_site=False):
+    """Leads prontos para um rascunho, na ordem de prioridade, sem os que já têm rascunho pendente."""
+    n = max(1, min(100, int(n or 20)))
+    if tipo == "followup":
+        fu = {p["lead_id"]: p for p in lista_followup()["prontos"]}
+        with lock:
+            ls = [leads[i] for i in fu if i in leads]
+    else:
+        with lock:
+            ls = [l for l in leads.values() if pode_rascunho(l, "primeiro") is None]
+        ls.sort(key=lambda l: -score_lead(l))
+    with lock:
+        ls = [l for l in ls if not _pendente(l["id"])
+              and (not cidade or norm(l.get("cidade") or "") == norm(cidade))
+              and (not sem_site or not site_proprio(l.get("site")))]
+    out = []
+    for l in ls[:n]:
+        c = {k: l.get(k) for k in ("id", "nome", "categoria", "bairro", "cidade", "uf", "site", "nota", "avaliacoes", "instagram")}
+        c["motivo"] = motivo_lead(l)
+        if tipo == "followup":
+            c["primeira_mensagem"] = fu[l["id"]]["texto"]
+            c["dias"] = fu[l["id"]]["dias"]
+            c["motivo"] = f"Sem resposta há {fu[l['id']]['dias']} dias"
+        out.append(c)
+    return out
+
+
+def gerar_rascunhos(tipo="primeiro", n=10, cidade="", sem_site=False):
+    """Rascunhos a partir dos modelos, alternando entre eles para os textos não saírem iguais.
+    O modelo "sem_site" só vai para quem não tem site próprio."""
+    with lock:
+        tpls = [t for t in config.get("templates", []) if bool(t.get("followup")) == (tipo == "followup")]
+    if not tpls:
+        return [], [{"erro": "Nenhum modelo de " + ("follow-up" if tipo == "followup" else "primeiro contato") + " cadastrado."}]
+    criados, erros = [], []
+    for i, c in enumerate(candidatos(tipo, n, cidade, sem_site)):
+        with lock:
+            l = leads[c["id"]]
+        opcoes = [t for t in tpls if t["id"] != "sem_site" or not site_proprio(l.get("site"))] or tpls
+        t = opcoes[i % len(opcoes)]
+        r, erro = criar_rascunho(l["id"], _preenche(t["texto"], l), tipo, t["id"], c["motivo"], "painel")
+        (criados.append(r) if r else erros.append({"lead_id": l["id"], "erro": erro}))
+    return criados, erros
+
+
+def enviar_rascunho(rid, texto=None):
+    """Chamado só pela tela Aprovar (o handler confere que veio do navegador)."""
+    with lock:
+        r = rascunhos.get(rid)
+        if not r or r["estado"] != "pendente":
+            return 404, {"erro": "Rascunho não encontrado ou já resolvido."}
+        if texto is not None:
+            texto = str(texto).strip()
+            if texto != r["texto"]:
+                r["texto"], r["editado"] = texto, True
+        lid, txt, tipo, modelo = r["lead_id"], r["texto"], r["tipo"], r.get("modelo")
+    codigo, corpo = enviar_whatsapp(lid, txt, tipo == "followup", modelo)
+    with lock:
+        if codigo == 200 or corpo.get("incerto"):
+            r["estado"], r["resolvido_em"] = ("enviado" if codigo == 200 else "incerto"), time.time()
+        else:
+            r["erro"] = corpo.get("erro")
+        salvar_rascunhos()
+    return codigo, corpo | {"rascunho": rascunho_publico(r)}
+
+
 # ── Desempenho: taxa de resposta por tipo, modelo, categoria e cidade ────────────
 def _preenche(texto, l):
     """Mesma troca de variáveis da fila (fila.html → preenche)."""
@@ -1282,6 +1515,14 @@ class H(BaseHTTPRequestHandler):
     def _rota(self):
         return urllib.parse.urlparse(self.path).path
 
+    def _do_navegador(self):
+        """O pedido veio da própria página do painel? O navegador marca isso sozinho (Sec-Fetch-Site
+        e Origin); curl, scripts e agentes não. Também barra outro site tentando postar no localhost."""
+        if self.headers.get("Sec-Fetch-Site") == "same-origin":
+            return True
+        origem = self.headers.get("Origin") or ""
+        return origem in {f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}", f"http://[::1]:{PORT}"}
+
     def do_GET(self):
         path = self._rota()
         if path in ("/", "/index.html"):
@@ -1299,6 +1540,18 @@ class H(BaseHTTPRequestHandler):
             return self._envia(200, estado_backup())
         if path == "/api/followup":
             return self._envia(200, lista_followup())
+        if path in ("/api/rascunhos", "/api/candidatos"):
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+            if path == "/api/rascunhos":
+                return self._envia(200, lista_rascunhos(q.get("estado", "pendente")))
+            try:
+                n = int(q.get("n", 20))
+            except ValueError:
+                n = 20
+            tipo = q.get("tipo", "primeiro")
+            if tipo not in TIPOS_RASC:
+                return self._envia(400, {"erro": "Tipo inválido: use primeiro ou followup."})
+            return self._envia(200, candidatos(tipo, n, q.get("cidade", ""), q.get("sem_site") in ("1", "true")))
         if path == "/api/desempenho":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try:
@@ -1385,81 +1638,52 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/mensagens/verificar":
             msgs_acordar.set()
             return self._envia(202, {"ok": True})
-        if path == "/api/whatsapp/enviar":
+        if path == "/api/rascunhos":
             d = self._corpo()
-            lid = str(d.get("lead_id") or "")
-            texto = str(d.get("texto") or "").strip()
-            followup = d.get("followup") is True
-            with lock:
-                t = next((t for t in config.get("templates", []) if t["id"] == d.get("modelo")), None)
-            modelo = {"modelo": t["id"], "modelo_nome": t["nome"]} if t else {}
+            itens = d.get("itens") if isinstance(d.get("itens"), list) else [d]
+            criados, erros = [], []
+            for it in itens[:100]:
+                if not isinstance(it, dict):
+                    continue
+                r, erro = criar_rascunho(str(it.get("lead_id") or ""), it.get("texto"), it.get("tipo") or "primeiro",
+                                         it.get("modelo"), it.get("motivo") or "", it.get("origem") or "agente")
+                (criados.append(rascunho_publico(r)) if r else erros.append({"lead_id": it.get("lead_id"), "erro": erro}))
+            return self._envia(200 if criados or not erros else 400, {"criados": criados, "erros": erros})
+        if path == "/api/rascunhos/gerar":
+            d = self._corpo()
+            tipo = d.get("tipo") or "primeiro"
+            if tipo not in TIPOS_RASC:
+                return self._envia(400, {"erro": "Tipo inválido: use primeiro ou followup."})
+            try:
+                n = max(1, min(50, int(d.get("n") or 10)))
+            except (TypeError, ValueError):
+                n = 10
+            criados, erros = gerar_rascunhos(tipo, n, str(d.get("cidade") or ""), bool(d.get("sem_site")))
+            return self._envia(200, {"criados": [rascunho_publico(r) for r in criados], "erros": erros})
+        m = re.fullmatch(r"/api/rascunhos/([0-9a-f]{12})/(descartar|enviar)", path)
+        if m:
+            if m.group(2) == "descartar":
+                with lock:
+                    r = rascunhos.get(m.group(1))
+                    if not r or r["estado"] != "pendente":
+                        return self._envia(404, {"erro": "Rascunho não encontrado ou já resolvido."})
+                    r["estado"], r["resolvido_em"] = "descartado", time.time()
+                    salvar_rascunhos()
+                return self._envia(200, rascunho_publico(r))
+            if not self._do_navegador():
+                return self._envia(403, {"erro": MSG_SO_NAVEGADOR})
+            d = self._corpo()
             if d.get("confirmado") is not True:
                 return self._envia(400, {"erro": "Confirme o envio da mensagem."})
-            with lock:
-                l = leads.get(lid)
-                telefone = re.sub(r"\D", "", str(l.get("whatsapp") or "")) if l else ""
-                elegivel = bool(l and l.get("status") == "novo" and not l.get("fechado"))
-                if l and lead_bloqueado(l):
-                    return self._envia(403, {"erro": MSG_BLOQUEADO})
-                if followup:
-                    motivo = followup_bloqueio(l)
-                    if motivo:
-                        return self._envia(400, {"erro": motivo})
-                    elegivel = True
-                if not elegivel or not (10 <= len(telefone) <= 15) or not texto or len(texto) > 2000:
-                    return self._envia(400, {"erro": "Lead não elegível, telefone ou mensagem inválidos."})
-                if whatsapp_envios_ativos:   # um envio por vez no painel inteiro
-                    return self._envia(409, {"erro": "Já há um envio em andamento. Aguarde ele terminar."})
-                if incerto_pendente(lid):
-                    return self._envia(409, {"erro": "O último envio para este lead ficou incerto. Confira no WhatsApp "
-                                                     "e resolva na aba Mensagens antes de enviar de novo."})
-                bloqueio = bloqueio_envio()
-                if bloqueio:
-                    return self._envia(429, {"erro": bloqueio, "envio": estado_envio()})
-                whatsapp_envios_ativos.add(lid)
-            try:
-                if not evolution_estado().get("conectado"):
-                    return self._envia(409, {"erro": "WhatsApp não conectado."})
-                instancia = urllib.parse.quote(os.environ.get("EVOLUTION_INSTANCE", "aragon"))
-                try:
-                    resp = evolution_request("POST", f"/message/sendText/{instancia}",
-                                             {"number": telefone, "text": texto}, timeout=40)
-                except EvolutionTimeout:
-                    # A mensagem pode ter saído: conta no limite, aparece como "incerta" na aba
-                    # Mensagens e bloqueia novo envio a este lead até o usuário conferir.
-                    agora = time.time()
-                    with lock:
-                        mid = "incerto-" + uuid.uuid4().hex[:12]
-                        mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
-                                          "status": "", "status_em": agora, "chat_jid": None, "respostas": [],
-                                          "verificado_em": 0, "incerto": True, "followup": followup} | modelo
-                        salvar_mensagens()
-                        registrar(l, "nota", ("Follow-up" if followup else "Envio") +
-                                  " pelo WhatsApp com resultado incerto (sem resposta da Evolution API)")
-                        salvar_leads()
-                    return self._envia(504, {"erro": "Resultado incerto: a Evolution API não respondeu a tempo. "
-                                                     "Confira no WhatsApp se a mensagem saiu antes de tentar de novo.",
-                                             "incerto": True})
-                if not (resp.get("key") or {}).get("id"):
-                    return self._envia(502, {"erro": "Evolution API não confirmou o envio."})
-                agora = time.time()
-                with lock:
-                    mid = resp["key"]["id"]
-                    mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
-                                      "status": _status_evo(resp.get("status")) or "PENDING", "status_em": agora,
-                                      "chat_jid": None, "respostas": [], "verificado_em": 0, "followup": followup} | modelo
-                    salvar_mensagens()
-                    registrar(l, "whatsapp", "Follow-up enviado pela Evolution API" if followup else "Enviado pela Evolution API")
-                    if l["status"] == "novo" and config.get("auto_contatado", True):
-                        l["status"] = "contatado"
-                        registrar(l, "status", "Status: Contatado")
-                    salvar_leads()
-                return self._envia(200, {"enviado": True, "envio": estado_envio()})
-            except RuntimeError as e:
-                return self._envia(502, {"erro": str(e)})
-            finally:
-                with lock:
-                    whatsapp_envios_ativos.discard(lid)
+            return self._envia(*enviar_rascunho(m.group(1), d.get("texto")))
+        if path == "/api/whatsapp/enviar":
+            if not self._do_navegador():
+                return self._envia(403, {"erro": MSG_SO_NAVEGADOR})
+            d = self._corpo()
+            if d.get("confirmado") is not True:
+                return self._envia(400, {"erro": "Confirme o envio da mensagem."})
+            return self._envia(*enviar_whatsapp(str(d.get("lead_id") or ""), str(d.get("texto") or "").strip(),
+                                                d.get("followup") is True, d.get("modelo")))
 
         if path == "/api/buscas":
             d = self._corpo()
@@ -1568,6 +1792,18 @@ class H(BaseHTTPRequestHandler):
         self._envia(404, {"erro": "não encontrado"})
 
     def do_PATCH(self):
+        mr = re.fullmatch(r"/api/rascunhos/([0-9a-f]{12})", self._rota())
+        if mr:
+            texto = str(self._corpo().get("texto") or "").strip()
+            with lock:
+                r = rascunhos.get(mr.group(1))
+                if not r or r["estado"] != "pendente":
+                    return self._envia(404, {"erro": "Rascunho não encontrado ou já resolvido."})
+                if not texto or len(texto) > 2000:
+                    return self._envia(400, {"erro": "Mensagem vazia ou com mais de 2000 caracteres."})
+                r["texto"], r["editado"] = texto, True
+                salvar_rascunhos()
+            return self._envia(200, rascunho_publico(r))
         m = re.fullmatch(r"/api/leads/([\w-]+)", self._rota())
         if not m or m.group(1) not in leads:
             return self._envia(404, {"erro": "não encontrado"})
