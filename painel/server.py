@@ -607,7 +607,7 @@ def trabalhador():
 def resumo_busca(b):
     ls = [leads[i] for i in b.get("lead_ids", []) if i in leads]
     out = {k: b.get(k) for k in ("id", "parametros", "estado", "etapa", "progresso", "criado_em",
-                                 "iniciado_em", "concluido_em", "avisos", "parcial", "novos")}
+                                 "iniciado_em", "concluido_em", "avisos", "parcial", "novos", "agenda_id")}
     out.update(total=len(ls),
                com_whatsapp=sum(1 for l in ls if l["whatsapp"]),
                com_email=sum(1 for l in ls if l["email"]),
@@ -1102,6 +1102,102 @@ MSG_SO_NAVEGADOR = ("O envio de WhatsApp só sai pela tela do painel, com o cliq
                     "Agentes e scripts preparam rascunhos (POST /api/rascunhos); quem aprova é o usuário.")
 
 
+# ── Buscas: criação e agendamento ──────────────────────────────────────────────
+def params_busca(d):
+    """Valida e normaliza os parâmetros de uma busca. Devolve (parametros, None) ou (None, erro)."""
+    nichos = d.get("nichos", "")
+    if isinstance(nichos, list):
+        nichos = ",".join(map(str, nichos))
+    nichos = [n.strip() for n in re.split(r"[\n,;]", str(nichos)) if n.strip()][:10]
+    cidade, uf = str(d.get("cidade") or "").strip(), str(d.get("uf") or "").strip().upper()
+    if not nichos or not cidade or not uf:
+        return None, "Informe o nicho e a cidade."
+    return {"nichos": nichos, "cidade": cidade, "uf": uf, "bairro": str(d.get("bairro") or "").strip(),
+            "tamanho": d.get("tamanho") if d.get("tamanho") in TAMANHOS else "padrao",
+            "redes": bool(d.get("redes", True)), "sem_site": bool(d.get("sem_site", False))}, None
+
+
+def criar_busca(d, agenda_id=None):
+    """Põe uma busca na fila sequencial (uma por vez, de propósito)."""
+    par, erro = params_busca(d)
+    if erro:
+        return None, erro
+    bid = uuid.uuid4().hex
+    b = {"id": bid, "criado_em": time.time(), "estado": "na_fila", "etapa": "Na fila", "parametros": par,
+         "jobs_motor": [], "avisos": [], "lead_ids": [], "progresso": None}
+    if agenda_id:
+        b["agenda_id"] = agenda_id
+    with fila_cond:
+        buscas[bid] = b
+        fila.append(bid)
+        fila_cond.notify()
+    salvar_busca(b)
+    return b, None
+
+
+AGENDA_MAX = 10
+DIAS_SEMANA = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]   # índice = time.localtime().tm_wday
+
+
+def criar_agenda(d):
+    """Busca que se repete nos dias e na hora escolhidos. Devolve (agenda, None) ou (None, erro)."""
+    par, erro = params_busca(d)
+    if erro:
+        return None, erro
+    dias = sorted({int(x) for x in d.get("dias") or [] if str(x).isdigit() and 0 <= int(x) <= 6})
+    hora = str(d.get("hora") or "")
+    if not dias:
+        return None, "Escolha pelo menos um dia da semana."
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", hora):
+        return None, "Hora inválida: use HH:MM."
+    with lock:
+        ags = config.setdefault("agendas", [])
+        if len(ags) >= AGENDA_MAX:
+            return None, f"Limite de {AGENDA_MAX} buscas agendadas. Apague uma antes de criar outra."
+        a = {"id": uuid.uuid4().hex[:10], "parametros": par, "dias": dias, "hora": hora, "ativo": True,
+             "ultima": "", "criado_em": time.time()}
+        ags.append(a)
+    salvar_config()
+    return a, None
+
+
+def agendas_devidas(agora=None):
+    """Agendas ativas cuja hora de hoje já passou e que ainda não rodaram hoje. Se o computador estava
+    desligado na hora marcada, roda assim que o painel subir no mesmo dia (uma vez só)."""
+    t = time.localtime(agora or time.time())
+    hoje, agora_hm = time.strftime("%Y-%m-%d", t), time.strftime("%H:%M", t)
+    with lock:
+        return [a for a in config.get("agendas", [])
+                if a.get("ativo") and t.tm_wday in a["dias"] and a["hora"] <= agora_hm and a.get("ultima") != hoje]
+
+
+def rodar_agendas(agora=None):
+    """Enfileira as buscas devidas. Não empilha: se a busca anterior da mesma agenda ainda está na
+    fila ou rodando, marca o dia e espera a próxima vez."""
+    hoje = time.strftime("%Y-%m-%d", time.localtime(agora or time.time()))
+    criadas, devidas = [], agendas_devidas(agora)
+    for a in devidas:
+        with lock:
+            ocupada = any(b.get("agenda_id") == a["id"] and b["estado"] in ("na_fila", "rodando") for b in buscas.values())
+            a["ultima"] = hoje
+        if not ocupada:
+            b, _ = criar_busca(a["parametros"], a["id"])
+            if b:
+                criadas.append(b)
+    if devidas:
+        salvar_config()
+    return criadas
+
+
+def agendador():
+    while True:
+        try:
+            rodar_agendas()
+        except Exception as e:  # nunca derruba a thread
+            print(f"[agenda] erro: {e}", file=sys.stderr)
+        time.sleep(60)
+
+
 # ── Rascunhos: o agente (ou o painel) prepara, o usuário aprova um por um ───────
 # Rascunho não envia nada. O envio de um rascunho só sai pela tela Aprovar (navegador), com
 # as mesmas travas da fila (enviar_whatsapp). Assim um agente automatiza tudo até a porta.
@@ -1540,6 +1636,9 @@ class H(BaseHTTPRequestHandler):
             return self._envia(200, estado_backup())
         if path == "/api/followup":
             return self._envia(200, lista_followup())
+        if path == "/api/agendas":
+            with lock:
+                return self._envia(200, config.get("agendas", []))
         if path in ("/api/rascunhos", "/api/candidatos"):
             q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
             if path == "/api/rascunhos":
@@ -1686,25 +1785,11 @@ class H(BaseHTTPRequestHandler):
                                                 d.get("followup") is True, d.get("modelo")))
 
         if path == "/api/buscas":
-            d = self._corpo()
-            nichos = [n.strip() for n in re.split(r"[\n,;]", d.get("nichos", "")) if n.strip()][:10]
-            if not nichos or not d.get("cidade") or not d.get("uf"):
-                return self._envia(400, {"erro": "Informe o nicho e a cidade."})
-            if d.get("tamanho") not in TAMANHOS:
-                d["tamanho"] = "padrao"
-            sem_site = bool(d.get("sem_site", False))
-            bid = uuid.uuid4().hex
-            b = {"id": bid, "criado_em": time.time(), "estado": "na_fila", "etapa": "Na fila",
-                 "parametros": {"nichos": nichos, "cidade": d["cidade"].strip(), "uf": d["uf"].strip().upper(),
-                                "bairro": (d.get("bairro") or "").strip(), "tamanho": d["tamanho"],
-                                "redes": bool(d.get("redes", True)), "sem_site": sem_site},
-                 "jobs_motor": [], "avisos": [], "lead_ids": [], "progresso": None}
-            with fila_cond:
-                buscas[bid] = b
-                fila.append(bid)
-                fila_cond.notify()
-            salvar_busca(b)
-            return self._envia(201, resumo_busca(b))
+            b, erro = criar_busca(self._corpo())
+            return self._envia(400, {"erro": erro}) if erro else self._envia(201, resumo_busca(b))
+        if path == "/api/agendas":
+            a, erro = criar_agenda(self._corpo())
+            return self._envia(400, {"erro": erro}) if erro else self._envia(201, a)
         m = re.fullmatch(r"/api/buscas/([\w-]+)/(cancelar|repetir)", path)
         if m and m.group(1) in buscas:
             b = buscas[m.group(1)]
@@ -1792,6 +1877,17 @@ class H(BaseHTTPRequestHandler):
         self._envia(404, {"erro": "não encontrado"})
 
     def do_PATCH(self):
+        ma = re.fullmatch(r"/api/agendas/([0-9a-f]{10})", self._rota())
+        if ma:
+            d = self._corpo()
+            with lock:
+                a = next((a for a in config.get("agendas", []) if a["id"] == ma.group(1)), None)
+                if not a:
+                    return self._envia(404, {"erro": "Agenda não encontrada."})
+                if "ativo" in d:
+                    a["ativo"] = bool(d["ativo"])
+            salvar_config()
+            return self._envia(200, a)
         mr = re.fullmatch(r"/api/rascunhos/([0-9a-f]{12})", self._rota())
         if mr:
             texto = str(self._corpo().get("texto") or "").strip()
@@ -1849,6 +1945,16 @@ class H(BaseHTTPRequestHandler):
         self._envia(200, config)
 
     def do_DELETE(self):
+        ma = re.fullmatch(r"/api/agendas/([0-9a-f]{10})", self._rota())
+        if ma:
+            with lock:
+                antes = len(config.get("agendas", []))
+                config["agendas"] = [a for a in config.get("agendas", []) if a["id"] != ma.group(1)]
+                achou = len(config["agendas"]) < antes
+            if not achou:
+                return self._envia(404, {"erro": "Agenda não encontrada."})
+            salvar_config()
+            return self._envia(200, {"ok": True})
         mb = re.fullmatch(r"/api/bloqueados/(\d{10,14})", self._rota())
         if mb:
             if not desbloquear(mb.group(1)):
@@ -1890,6 +1996,7 @@ def main():
     threading.Thread(target=trabalhador, daemon=True).start()
     threading.Thread(target=acompanhar_mensagens, daemon=True).start()
     threading.Thread(target=backups_diarios, daemon=True).start()
+    threading.Thread(target=agendador, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     try:  # o navegador pode resolver "localhost" como ::1 (IPv6); continua só local
         class H6(ThreadingHTTPServer):

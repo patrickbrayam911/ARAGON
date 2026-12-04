@@ -505,6 +505,12 @@ VIEWS.nova = () => {
       <label class="switch"><input type="checkbox" id="redes" checked> Procurar Instagram, Facebook e LinkedIn nos sites das empresas</label>
       <label class="switch"><input type="checkbox" id="sem_site" style="margin-right:8px"> <b class="warn">Só me interessa quem não tem site</b>
         <span class="muted" style="font-weight:400">— empresas com site são marcadas como contatadas ao final</span></label>
+      <label class="switch" style="margin-top:6px"><input type="checkbox" id="repetir"> Repetir esta busca toda semana <span class="muted" style="font-weight:400">— traz empresas novas que aparecerem no Google</span></label>
+      <div id="agOpc" hidden style="margin:10px 0 0 4px">
+        <div class="chips" id="agDias">${DIAS_AG.map((d,i)=>`<span class="chip ${i===0?"on":""}" data-d="${i}">${d}</span>`).join("")}</div>
+        <div class="row" style="gap:8px;margin-top:10px;align-items:center"><label class="sm muted" for="agHora">Às</label><input class="in" type="time" id="agHora" value="09:00" style="width:120px"></div>
+        <div class="hint">A busca entra na fila no dia e hora marcados (se o computador estiver desligado, roda quando o painel subir no mesmo dia). Prefira o tamanho Rápida ou Padrão: buscas grandes repetidas podem fazer o Google limitar seu IP.</div>
+      </div>
       <div style="display:flex;gap:10px;align-items:center;margin-top:22px;flex-wrap:wrap">
         <button class="btn pri lg" type="submit" id="bGo">${ic("search")}Buscar empresas</button>
         <span class="muted sm" id="filaInfo"></span>
@@ -531,13 +537,22 @@ VIEWS.nova = () => {
   const fila = S.buscas.filter(b=>b.estado==="rodando"||b.estado==="na_fila").length;
   $("#filaInfo").textContent = fila ? `${fila} busca${fila>1?"s":""} na frente na fila` : "";
   montaAutocomplete();
+  $("#repetir").onchange = e => { $("#agOpc").hidden = !e.target.checked; $("#bGo").innerHTML = e.target.checked ? `${ic("hist")}Agendar busca` : `${ic("search")}Buscar empresas`; };
+  $("#agDias").onclick = e => { const c = e.target.closest("[data-d]"); if(c) c.classList.toggle("on"); };
   $("#fNova").onsubmit = async e => {
     e.preventDefault();
     const c = NB.cidade && $("#cidade").value === `${NB.cidade.n} - ${NB.cidade.uf}` ? NB.cidade : (() => { const m=$("#cidade").value.match(/^\s*(.+?)\s*[-,/]\s*([A-Za-z]{2})\s*$/); return m?{n:m[1],uf:m[2].toUpperCase()}:null; })();
     if(!$("#nichos").value.trim()) return toast("Diga o que você procura (ex.: academias).");
     if(!c) return toast("Escolha a cidade na lista.");
     $("#bGo").disabled = true;
-    try{ const b = await api("/api/buscas",{method:"POST",body:{nichos:$("#nichos").value,cidade:c.n,uf:c.uf,bairro:$("#bairro").value,tamanho:NB.tamanho,redes:$("#redes").checked,sem_site:$("#sem_site").checked}});
+    const corpo = {nichos:$("#nichos").value,cidade:c.n,uf:c.uf,bairro:$("#bairro").value,tamanho:NB.tamanho,redes:$("#redes").checked,sem_site:$("#sem_site").checked};
+    if($("#repetir").checked){
+      try{ await api("/api/agendas",{method:"POST",body:{...corpo, dias:$$("#agDias .chip.on").map(x=>+x.dataset.d), hora:$("#agHora").value}});
+        toast("Busca agendada"); location.hash = "#/buscas"; }
+      catch(err){ toast(err.message); $("#bGo").disabled=false; }
+      return;
+    }
+    try{ const b = await api("/api/buscas",{method:"POST",body:corpo});
       await carregaBuscas(); toast("Busca adicionada à fila"); location.hash = `#/buscas/${b.id}`; }
     catch(err){ toast(err.message); $("#bGo").disabled=false; }
   };
@@ -560,6 +575,29 @@ async function montaAutocomplete(){
 }
 document.addEventListener("click", e => { const box=$("#acList"); if(box && !e.target.closest(".ac")) box.style.display="none"; });
 
+// ═════════════ BUSCAS AGENDADAS ═════════════
+const DIAS_AG = ["seg","ter","qua","qui","sex","sáb","dom"];
+function agendasHtml(){
+  const ags = S.agendas || [];
+  if(!ags.length) return "";
+  return `<div class="card"><div class="card-h"><h3>Buscas agendadas</h3></div><div class="card-b sm">
+    ${ags.map(a=>`<div class="row" style="gap:12px;padding:10px 0;border-top:1px solid var(--line);align-items:center;flex-wrap:wrap">
+      <div style="flex:1;min-width:220px"><b>${esc(a.parametros.nichos.join(", "))}</b> <span class="muted">· ${esc(localB(a))} · ${TAM[a.parametros.tamanho][0]}</span>
+        <div class="xs muted">${a.dias.map(d=>DIAS_AG[d]).join(", ")} às ${esc(a.hora)}${a.ultima?` · última vez: ${a.ultima.split("-").reverse().join("/")}`:""}</div></div>
+      <span class="pill nodot" style="${a.ativo?"":"opacity:.6"}">${a.ativo?"Ativa":"Pausada"}</span>
+      <button class="btn sm" data-agt="${a.id}" data-at="${a.ativo?0:1}">${a.ativo?"Pausar":"Retomar"}</button>
+      <button class="btn sm danger" data-agx="${a.id}">${ic("trash")}Apagar</button></div>`).join("")}
+  </div></div>`;
+}
+async function carregaAgendas(){
+  try{ S.agendas = await api("/api/agendas"); }catch{ return; }
+  const box = $("#agLista"); if(!box) return;
+  box.innerHTML = agendasHtml();
+  $$("[data-agt]").forEach(b => b.onclick = async () => { try{ await api(`/api/agendas/${b.dataset.agt}`,{method:"PATCH",body:{ativo:b.dataset.at==="1"}}); carregaAgendas(); }catch(err){ toast(err.message); } });
+  $$("[data-agx]").forEach(b => b.onclick = async () => { if(!confirma("agx"+b.dataset.agx,"Apagar esta busca agendada? As buscas já feitas continuam.")) return;
+    try{ await api(`/api/agendas/${b.dataset.agx}`,{method:"DELETE"}); toast("Agenda apagada"); carregaAgendas(); }catch(err){ toast(err.message); } });
+}
+
 // ═════════════ BUSCAS ═════════════
 const localB = b => `${b.parametros.bairro?b.parametros.bairro+", ":""}${b.parametros.cidade} - ${b.parametros.uf}`;
 function barraB(b){
@@ -580,8 +618,10 @@ function viewBuscas(){
     <td class="num" style="text-align:right;font-weight:600">${b.estado==="concluida"?fN(b.total):b.parcial?`<span class="muted">${fN(b.parcial)}…</span>`:"—"}</td>
     <td class="num" style="text-align:right">${b.estado==="concluida"?`${fN(b.com_whatsapp)} <span class="muted xs">${fPct(b.com_whatsapp,b.total)}</span>`:"—"}</td>
     <td class="num" style="text-align:right">${b.estado==="concluida"?`${fN(b.com_email)} <span class="muted xs">${fPct(b.com_email,b.total)}</span>`:"—"}</td></tr>`).join("")}
-  </tbody></table></div>`}</div>`;
+  </tbody></table></div>`}</div>
+  <div id="agLista" style="margin-top:16px">${agendasHtml()}</div>`;
   $$("tr[data-b]").forEach(tr => tr.onclick = () => location.hash = `#/buscas/${tr.dataset.b}`);
+  carregaAgendas();
 }
 function viewBusca(id){
   const b = S.buscas.find(x=>x.id===id);

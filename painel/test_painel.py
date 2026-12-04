@@ -651,6 +651,63 @@ class Rascunhos(ServidorHTTP):
         self.assertTrue(any(m.get("followup") for m in srv.mensagens.values()))
 
 
+class Agendas(ServidorHTTP):
+    """Buscas que se repetem: entram na mesma fila sequencial, uma vez por dia marcado."""
+    SEG_0905 = time.mktime((2026, 12, 7, 9, 5, 0, 0, 0, -1))   # segunda-feira
+
+    def setUp(self):
+        super().setUp()
+        self._orig_ag = {n: getattr(srv, n) for n in ("DIR_BUSCAS",)}
+        srv.DIR_BUSCAS = os.path.join(self.tmp, "buscas"); os.makedirs(srv.DIR_BUSCAS)
+        self._buscas, self._fila = dict(srv.buscas), list(srv.fila)
+        srv.buscas.clear(); srv.fila.clear()
+
+    def tearDown(self):
+        srv.buscas.clear(); srv.buscas.update(self._buscas); srv.fila[:] = self._fila
+        for n, v in self._orig_ag.items():
+            setattr(srv, n, v)
+        super().tearDown()
+
+    def agenda(self, **kw):
+        return srv.criar_agenda({"nichos": "barbearia, salão", "cidade": "Joinville", "uf": "sc", "dias": [0], "hora": "09:00"} | kw)
+
+    def test_validacoes(self):
+        self.assertIn("dia", self.agenda(dias=[])[1])
+        self.assertIn("Hora", self.agenda(hora="25:00")[1])
+        self.assertIn("nicho", self.agenda(nichos="")[1])
+        a, erro = self.agenda(tamanho="gigante")
+        self.assertIsNone(erro)
+        self.assertEqual((a["parametros"]["tamanho"], a["parametros"]["uf"], a["parametros"]["nichos"]), ("padrao", "SC", ["barbearia", "salão"]))
+
+    def test_roda_uma_vez_no_dia_marcado(self):
+        a, _ = self.agenda()
+        self.assertEqual(srv.rodar_agendas(self.SEG_0905 - 6 * 60), [])        # 08:59: ainda não
+        criadas = srv.rodar_agendas(self.SEG_0905)
+        self.assertEqual([b["agenda_id"] for b in criadas], [a["id"]])
+        self.assertEqual(srv.fila, [criadas[0]["id"]])
+        self.assertEqual(srv.rodar_agendas(self.SEG_0905 + 3600), [])          # mesmo dia: não repete
+        self.assertEqual(srv.rodar_agendas(self.SEG_0905 + 86400), [])         # terça: não é dia
+        # na segunda seguinte a anterior ainda está na fila: não empilha
+        self.assertEqual(srv.rodar_agendas(self.SEG_0905 + 7 * 86400), [])
+        srv.buscas[criadas[0]["id"]]["estado"] = "concluida"
+        self.assertEqual(len(srv.rodar_agendas(self.SEG_0905 + 14 * 86400)), 1)
+
+    def test_pausada_nao_roda(self):
+        a, _ = self.agenda()
+        c, _ = self.req("PATCH", f"/api/agendas/{a['id']}", {"ativo": False}, navegador=False)
+        self.assertEqual(c, 200)
+        self.assertEqual(srv.rodar_agendas(self.SEG_0905), [])
+
+    def test_api(self):
+        c, a = self.req("POST", "/api/agendas", {"nichos": "academia", "cidade": "Joinville", "uf": "SC",
+                                                 "dias": [0, 2, 4], "hora": "08:30", "tamanho": "rapida"}, navegador=False)
+        self.assertEqual((c, a["dias"]), (201, [0, 2, 4]))
+        self.assertEqual(len(self.req("GET", "/api/agendas")[1]), 1)
+        self.assertEqual(self.req("DELETE", f"/api/agendas/{a['id']}")[0], 200)
+        self.assertEqual(self.req("GET", "/api/agendas")[1], [])
+        self.assertEqual(self.req("POST", "/api/agendas", {"nichos": "x"}, navegador=False)[0], 400)
+
+
 class Backup(Base):
     def setUp(self):
         super().setUp()
