@@ -1,0 +1,1677 @@
+#!/usr/bin/env python3
+"""Painel de prospecção (pt-BR) para o Google Maps Scraper Kit.
+
+Servidor local, só biblioteca padrão. Serve o sistema em http://localhost:8090 e conversa com o
+motor (docker compose) em http://localhost:8080. As buscas rodam UMA DE CADA VEZ numa fila,
+de propósito: buscas paralelas contra o Google aumentam a chance de bloqueio.
+
+Dados (tudo local, em painel/dados/):
+  leads.json       base única de leads (CRM), chave = place_id do Google
+  buscas/<id>.json cada busca, com os ids dos leads que ela trouxe
+  config.json      modelos de mensagem do WhatsApp
+
+Backup: uma cópia compactada de painel/dados/ por dia em painel/backups/ (ou em PAINEL_BACKUP_DIR),
+guardando os últimos 30 dias.
+
+    python3 painel/server.py
+"""
+import csv, difflib, hashlib, io, json, os, re, socket, sys, threading, time, unicodedata
+import urllib.error, urllib.parse, urllib.request, uuid, webbrowser, zipfile
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, os.pardir, "scripts"))
+import scrape as kit  # noqa: E402  (reaproveita req, grid, dedupe, extração de email/redes)
+
+def carregar_env_local():
+    caminho = os.path.join(os.path.dirname(HERE), ".env")
+    try:
+        with open(caminho, encoding="utf-8") as f:
+            for linha in f:
+                linha = linha.strip()
+                if linha and not linha.startswith("#") and "=" in linha:
+                    chave, valor = linha.split("=", 1)
+                    os.environ.setdefault(chave.strip(), valor.strip().strip("\"'"))
+    except OSError:
+        pass
+
+
+carregar_env_local()
+PORT = int(os.environ.get("PAINEL_PORT", "8090"))
+DADOS = os.path.join(HERE, "dados")
+DIR_BUSCAS = os.path.join(DADOS, "buscas")
+ARQ_LEADS = os.path.join(DADOS, "leads.json")
+ARQ_CONFIG = os.path.join(DADOS, "config.json")
+ARQ_MSGS = os.path.join(DADOS, "mensagens.json")   # envios pela Evolution API e respostas
+ARQ_BLOQ = os.path.join(DADOS, "bloqueados.json")  # números que pediram para não receber mensagens
+# Backup diário: fora de painel/dados/ e fora do git. Aponte PAINEL_BACKUP_DIR (no .env) para outro
+# disco ou para uma pasta sincronizada se quiser proteção contra perda do HD.
+DIR_BACKUP = os.path.abspath(os.path.expanduser(os.environ.get("PAINEL_BACKUP_DIR") or os.path.join(HERE, "backups")))
+os.makedirs(DIR_BUSCAS, exist_ok=True)
+UA = kit.UA
+
+TAMANHOS = {  # depth, grid, max_time (s)
+    "rapida":   {"depth": 1,  "grid": 0, "max_time": 600},
+    "padrao":   {"depth": 5,  "grid": 0, "max_time": 900},
+    "completa": {"depth": 10, "grid": 0, "max_time": 1200},
+    "cidade":   {"depth": 5,  "grid": 3, "max_time": 900},
+}
+STATUS_LEAD = ["novo", "contatado", "respondeu", "reuniao", "fechado", "descartado"]
+NOME_STATUS = {"novo": "Novo", "contatado": "Contatado", "respondeu": "Respondeu",
+               "reuniao": "Reunião marcada", "fechado": "Fechou negócio", "descartado": "Descartado"}
+# campos que vêm do Google/site e podem ser atualizados quando o lead aparece de novo numa busca
+CAMPOS_CONTATO = ("nome", "categoria", "telefone", "tel_digitos", "tel_tipo", "whatsapp", "whatsapp_origem",
+                  "email", "site", "instagram", "facebook", "linkedin", "endereco", "bairro", "cidade", "uf",
+                  "cep", "nota", "avaliacoes", "maps", "fechado")
+
+CONFIG_PADRAO = {"templates": [
+    {"id": "apresentacao", "nome": "Primeiro contato",
+     "texto": "Olá, tudo bem? Encontrei a {nome} no Google Maps aqui em {cidade} e queria conversar rapidinho "
+              "sobre uma ideia para trazer mais clientes para vocês. Posso te mandar?"},
+    {"id": "sem_site", "nome": "Para quem não tem site",
+     "texto": "Oi! Vi a {nome} no Google com ótimas avaliações, mas não encontrei um site de vocês. "
+              "Trabalho justamente ajudando {categoria} de {cidade} a aparecer melhor na internet. Posso te mostrar um exemplo?"},
+    {"id": "followup", "nome": "Retomar conversa", "followup": True,
+     "texto": "Oi, tudo certo? Passando aqui para retomar nossa conversa sobre a {nome}. Conseguiu dar uma olhada?"},
+    {"id": "followup_curto", "nome": "Follow-up com saída fácil", "followup": True,
+     "texto": "Oi, tudo bem? Te mandei uma mensagem há alguns dias sobre a {nome} aparecer melhor na internet. "
+                      "Se tiver interesse, te mostro um exemplo rápido. Se não for o momento, sem problema: é só avisar que eu não insisto."},
+], "padrao": "apresentacao", "auto_contatado": True,
+   "envio": {"limite": 30, "intervalo": 30}}
+
+lock = threading.RLock()
+buscas = {}          # id -> busca
+leads = {}           # id -> lead
+config = {}
+fila = []            # ids de buscas aguardando
+fila_cond = threading.Condition(lock)
+whatsapp_envios_ativos = set()
+mensagens = {}       # key.id da Evolution -> envio acompanhado
+bloqueados = {}      # chave do telefone (55 + DDD + 8 finais) -> registro do bloqueio
+
+
+# ── Persistência ────────────────────────────────────────────────────────────────
+def _grava(caminho, obj):
+    tmp = caminho + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.replace(tmp, caminho)
+
+def salvar_busca(b):
+    with lock:
+        _grava(os.path.join(DIR_BUSCAS, f"{b['id']}.json"), b)
+
+def salvar_leads():
+    with lock:
+        _grava(ARQ_LEADS, leads)
+
+def salvar_bloqueados():
+    with lock:
+        _grava(ARQ_BLOQ, bloqueados)
+
+def salvar_config():
+    with lock:
+        _grava(ARQ_CONFIG, config)
+
+def _le(caminho, padrao):
+    try:
+        with open(caminho, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return padrao
+
+# ── Backup diário de painel/dados/ ─────────────────────────────────────────────
+BACKUP_MANTER = 30         # quantos dias de backup guardar
+BACKUP_CICLO = 3600        # segundos entre verificações ("já tem backup de hoje?")
+BACKUP_RE = re.compile(r"dados-(\d{4}-\d{2}-\d{2})\.zip")
+backup_erro = None         # última falha do backup automático, para avisar na tela
+
+
+def lista_backups():
+    """Backups existentes, do mais novo para o mais antigo."""
+    try:
+        nomes = os.listdir(DIR_BACKUP)
+    except OSError:
+        return []
+    out = []
+    for nome in sorted(nomes, reverse=True):
+        m = BACKUP_RE.fullmatch(nome)
+        if m:
+            st = os.stat(os.path.join(DIR_BACKUP, nome))
+            out.append({"arquivo": nome, "dia": m.group(1), "tamanho": st.st_size, "t": st.st_mtime})
+    return out
+
+
+def fazer_backup(agora=None):
+    """Compacta os JSON de painel/dados/ em dados-AAAA-MM-DD.zip (um por dia: o de hoje é
+    substituído) e apaga os mais antigos que BACKUP_MANTER. Grava em .tmp e troca com os.replace."""
+    dia = time.strftime("%Y-%m-%d", time.localtime(agora or time.time()))
+    os.makedirs(DIR_BACKUP, exist_ok=True)
+    destino = os.path.join(DIR_BACKUP, f"dados-{dia}.zip")
+    tmp = destino + ".tmp"
+    with lock:  # sem gravações no meio: leads, mensagens e bloqueios ficam coerentes entre si
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for raiz, pastas, arquivos in os.walk(DADOS):
+                pastas.sort()
+                for nome in sorted(arquivos):
+                    if nome.endswith(".json"):
+                        c = os.path.join(raiz, nome)
+                        z.write(c, os.path.relpath(c, DADOS))
+    os.replace(tmp, destino)
+    for velho in lista_backups()[BACKUP_MANTER:]:
+        os.remove(os.path.join(DIR_BACKUP, velho["arquivo"]))
+    return next(b for b in lista_backups() if b["arquivo"] == os.path.basename(destino))
+
+
+def backup_se_preciso(agora=None):
+    """Faz o backup do dia se ainda não existir. Devolve o backup criado ou None."""
+    global backup_erro
+    hoje = time.strftime("%Y-%m-%d", time.localtime(agora or time.time()))
+    if any(b["dia"] == hoje for b in lista_backups()):
+        return None
+    try:
+        b = fazer_backup(agora)
+        backup_erro = None
+        return b
+    except OSError as e:
+        backup_erro = f"{time.strftime('%d/%m %H:%M')}: {e}"
+        print(f"[backup] falhou: {e}", file=sys.stderr)
+        return None
+
+
+def backups_diarios():
+    while True:
+        try:
+            backup_se_preciso()
+        except Exception as e:  # nunca derruba a thread
+            print(f"[backup] erro inesperado: {e}", file=sys.stderr)
+        time.sleep(BACKUP_CICLO)
+
+
+def estado_backup():
+    bs = lista_backups()
+    return {"pasta": DIR_BACKUP, "manter": BACKUP_MANTER, "ultimo": bs[0] if bs else None,
+            "total": len(bs), "backups": bs, "erro": backup_erro}
+
+
+def carregar():
+    leads.update(_le(ARQ_LEADS, {}))
+    config.update(_le(ARQ_CONFIG, None) or json.loads(json.dumps(CONFIG_PADRAO)))
+    mensagens.update(_le(ARQ_MSGS, {}))
+    bloqueados.update(_le(ARQ_BLOQ, {}))
+    for nome in os.listdir(DIR_BUSCAS):
+        if nome.endswith(".json"):
+            b = _le(os.path.join(DIR_BUSCAS, nome), None)
+            if b:
+                buscas[b["id"]] = b
+    # migra o formato antigo (uma busca por arquivo em dados/, com os leads dentro)
+    for nome in os.listdir(DADOS):
+        caminho = os.path.join(DADOS, nome)
+        if not nome.endswith(".json") or caminho in (ARQ_LEADS, ARQ_CONFIG, ARQ_MSGS, ARQ_BLOQ):
+            continue
+        b = _le(caminho, None)
+        if not b or "parametros" not in b:
+            continue
+        antigos = b.pop("leads", None) or []
+        b["lead_ids"] = mesclar_leads(b, antigos)
+        buscas[b["id"]] = b
+        salvar_busca(b)
+        os.remove(caminho)
+    for b in buscas.values():
+        if b.get("estado") in ("na_fila", "rodando"):  # servidor caiu no meio: recoloca na fila
+            b["estado"], b["etapa"] = "na_fila", "Aguardando (retomada após reinício)"
+            fila.append(b["id"])
+    fila.sort(key=lambda i: buscas[i]["criado_em"])
+    migrar_bloqueios()
+    migrar_followup()
+    salvar_leads()
+
+
+def migrar_followup():
+    """Bases antigas: marca o modelo "followup" como de follow-up e acrescenta o segundo texto."""
+    if config.get("followup_migrado"):
+        return
+    with lock:
+        tpls = config.setdefault("templates", [])
+        for t in tpls:
+            if t.get("id") == "followup":
+                t["followup"] = True
+        if not any(t.get("id") == "followup_curto" for t in tpls):
+            tpls.append(dict(next(t for t in CONFIG_PADRAO["templates"] if t["id"] == "followup_curto")))
+        config["followup_migrado"] = True
+    salvar_config()
+
+
+# ── Geografia ──────────────────────────────────────────────────────────────────
+_municipios = None
+
+def municipios():
+    """Municípios do IBGE embutidos (painel/municipios.json): [{n, uf, lat, lon, ddd, cap}].
+    Fonte: github.com/kelvins/municipios-brasileiros (códigos e coordenadas do IBGE)."""
+    global _municipios
+    if _municipios is None:
+        with open(os.path.join(HERE, "municipios.json"), encoding="utf-8") as f:
+            _municipios = json.load(f)
+    return _municipios
+
+def norm(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s or "") if not unicodedata.combining(c)).lower().strip()
+
+def _municipio(cidade, uf):
+    alvo = norm(cidade)
+    return next((m for m in municipios() if m["uf"] == uf and norm(m["n"]) == alvo), None)
+
+def geocodificar(local):
+    """'Bairro, Cidade, UF' -> (lat, lon, bbox) restrito ao Brasil, via OpenStreetMap. None se falhar."""
+    q = urllib.parse.urlencode({"format": "json", "limit": 1, "countrycodes": "br", "q": local})
+    r = urllib.request.Request(f"https://nominatim.openstreetmap.org/search?{q}", headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(r, timeout=20) as resp:
+            hits = json.loads(resp.read())
+    except Exception:
+        return None
+    time.sleep(1)  # política do Nominatim: ~1 req/s
+    if not hits:
+        return None
+    return hits[0]["lat"], hits[0]["lon"], hits[0].get("boundingbox")
+
+def localizar(cidade, uf, bairro=""):
+    """Centro da busca. Bairro: OpenStreetMap. Cidade: OpenStreetMap (traz os limites, usados no
+    modo 'cidade inteira'), com o centro do IBGE como reserva se o OSM estiver fora do ar."""
+    if bairro:
+        geo = geocodificar(f"{bairro}, {cidade}, {uf}, Brasil")
+        if geo:
+            return geo
+    geo = geocodificar(f"{cidade}, {uf}, Brasil")
+    if geo:
+        return geo
+    m = _municipio(cidade, uf)
+    if not m:
+        return None
+    d = 0.12  # ~13 km para cada lado: caixa aproximada quando não há limites do OSM
+    return str(m["lat"]), str(m["lon"]), [m["lat"] - d, m["lat"] + d, m["lon"] - d, m["lon"] + d]
+
+
+# ── Normalização brasileira ────────────────────────────────────────────────────
+def telefone_br(bruto):
+    """-> (digitos_com_55, tipo) onde tipo ∈ celular | fixo | 0800 | ''."""
+    d = re.sub(r"\D", "", bruto or "")
+    if d.startswith(("0800", "0300", "0500", "0900")):
+        return d, "0800"
+    if d.startswith("55") and len(d) in (12, 13):
+        d = d[2:]
+    if d.startswith("0") and len(d) in (11, 12):  # 0 + DDD (formato de operadora)
+        d = d[1:]
+    if len(d) == 11 and d[2] == "9":
+        return "55" + d, "celular"
+    if len(d) == 10:
+        return "55" + d, ("celular" if d[2] in "6789" else "fixo")
+    return d, ""
+
+def formata_tel(d55):
+    d = d55[2:] if d55.startswith("55") else d55
+    if len(d) == 11:
+        return f"({d[:2]}) {d[2:7]}-{d[7:]}"
+    if len(d) == 10:
+        return f"({d[:2]}) {d[2:6]}-{d[6:]}"
+    return d55
+
+WA_RE = re.compile(r"(?:wa\.me/|api\.whatsapp\.com/send/?\?phone=|whatsapp\.com/send/?\?phone=|web\.whatsapp\.com/send\?phone=)\+?(\d{10,13})", re.I)
+
+def whatsapp_em(texto):
+    for n in WA_RE.findall(texto or ""):
+        d, tipo = telefone_br(n)
+        if tipo in ("celular", "fixo"):
+            return d
+    return ""
+
+def _json(s, padrao):
+    try:
+        return json.loads(s) if s else padrao
+    except ValueError:
+        return padrao
+
+def id_lead(row):
+    if row.get("place_id"):
+        return row["place_id"]
+    base = f"{row.get('title', '')}|{row.get('address', '')}"
+    return "h" + hashlib.sha1(base.encode()).hexdigest()[:20]
+
+def lead_de(row):
+    """Linha bruta do motor -> lead enxuto em português."""
+    tel_d, tipo = telefone_br(row.get("phone"))
+    end = _json(row.get("complete_address"), {}) or {}
+    endereco = row.get("address", "")
+    titulo = row.get("title", "")
+    if titulo and endereco.startswith(titulo + " - "):
+        endereco = endereco[len(titulo) + 3:]
+    cep = end.get("postal_code") or (re.search(r"\d{5}-?\d{3}", endereco) or [""])[0]
+    uf = end.get("state", "")
+    m = re.search(r"-\s*([A-Z]{2})\b", endereco)
+    if m and (not uf or len(uf) != 2):
+        uf = m.group(1)
+    try:
+        nota = float(row.get("review_rating") or 0)
+    except ValueError:
+        nota = 0.0
+    try:
+        avaliacoes = int(float(row.get("review_count") or 0))
+    except ValueError:
+        avaliacoes = 0
+    wa = whatsapp_em(row.get("order_online", "")) or whatsapp_em(row.get("reservations", ""))
+    origem = "maps" if wa else ""
+    if not wa and tipo == "celular":
+        wa, origem = tel_d, "telefone"
+    st = (row.get("status") or "").lower()
+    return {
+        "id": id_lead(row),
+        "nome": titulo,
+        "categoria": row.get("category", ""),
+        "telefone": formata_tel(tel_d) if tipo in ("celular", "fixo") else (row.get("phone") or ""),
+        "tel_digitos": tel_d,
+        "tel_tipo": tipo,
+        "whatsapp": wa,
+        "whatsapp_origem": origem,
+        "email": row.get("emails", ""),
+        "site": row.get("website", ""),
+        "instagram": "", "facebook": "", "linkedin": "",
+        "endereco": endereco,
+        "bairro": end.get("borough", ""),
+        "cidade": end.get("city", ""),
+        "uf": uf,
+        "cep": cep,
+        "nota": nota,
+        "avaliacoes": avaliacoes,
+        "maps": row.get("link", ""),
+        "fechado": "permanently" in st or "permanentemente" in st,
+    }
+
+def mesclar_leads(busca, novos):
+    """Junta leads de uma busca na base. Lead que já existe: atualiza contato, mantém status,
+    anotações e histórico. Devolve os ids na ordem da busca."""
+    agora, ids = time.time(), []
+    with lock:
+        for n in novos:
+            lid = n.get("id") or id_lead({"place_id": n.get("place_id"), "title": n.get("nome"), "address": n.get("endereco")})
+            atual = leads.get(lid)
+            if atual:
+                editados = set(atual.get("editados") or [])
+                if "whatsapp" in editados:
+                    editados.add("whatsapp_origem")
+                for k in CAMPOS_CONTATO:
+                    if k not in editados and n.get(k) not in (None, ""):   # edição manual vence a busca
+                        atual[k] = n[k]
+                if busca["id"] not in atual["buscas"]:
+                    atual["buscas"].append(busca["id"])
+            else:
+                lead = {k: n.get(k, "") for k in CAMPOS_CONTATO}
+                lead.update(id=lid, status=n.get("status") or "novo", obs=n.get("obs", ""),
+                            buscas=[busca["id"]], criado_em=agora, atualizado_em=agora, ultimo_contato=None,
+                            nicho=", ".join(busca["parametros"]["nichos"]),
+                            historico=[{"t": agora, "tipo": "criado",
+                                        "txt": f"Encontrado na busca “{', '.join(busca['parametros']['nichos'])}”"}])
+                if lead["obs"]:
+                    lead["historico"].append({"t": agora, "tipo": "nota", "txt": lead["obs"]})
+                if lead_bloqueado(lead):
+                    lead["status"] = "descartado"
+                    lead["historico"].append({"t": agora, "tipo": "nota",
+                                              "txt": "Número bloqueado: pediu para não receber mensagens"})
+                leads[lid] = lead
+            if lid not in ids:
+                ids.append(lid)
+    return ids
+
+
+# ── Enriquecimento a partir do site (emails, WhatsApp, redes) ──────────────────
+CONTATO_RE = re.compile(r"contato|fale|sobre|quem-somos|quem_somos|atendimento|contact|about", re.I)
+CAMINHOS = ("/contato", "/fale-conosco", "/sobre", "/quem-somos", "/contact")
+
+def links_contato(html, base):
+    if not base.startswith(("http://", "https://")):
+        base = "http://" + base
+    host, out = kit._host(base), []
+    for href, txt in kit.HREF_RE.findall(html or ""):
+        if not CONTATO_RE.search(href + " " + txt):
+            continue
+        url = urllib.parse.urldefrag(urllib.parse.urljoin(base, href.strip()))[0]
+        if url.startswith(("http://", "https://")) and kit._host(url) == host and url not in out:
+            out.append(url)
+    for p in CAMINHOS:
+        url = urllib.parse.urljoin(base, p)
+        if len(out) < 3 and url not in out:
+            out.append(url)
+    return out[:3]
+
+HOSTS_NAO_SITE = ("instagram.com", "facebook.com", "wa.me", "whatsapp.com", "linktr.ee")
+
+
+def site_proprio(site):
+    """Tem site de verdade? Link de rede social, WhatsApp ou Linktree no lugar do site não conta."""
+    return bool(site) and not any(h in site for h in HOSTS_NAO_SITE)
+
+
+def enriquecer(lead, redes):
+    site = lead["site"]
+    if not site_proprio(site):
+        # o "site" é na verdade uma rede social / link de WhatsApp: aproveita direto
+        if "instagram.com" in site: lead["instagram"] = site
+        elif "facebook.com" in site: lead["facebook"] = site
+        wa = whatsapp_em(site)
+        if wa: lead["whatsapp"], lead["whatsapp_origem"] = wa, "site"
+        return
+    home = kit._fetch_cached(site)
+    if not home:
+        return
+    wa = whatsapp_em(home)
+    if wa and (not lead["whatsapp"] or lead["whatsapp_origem"] == "telefone"):
+        lead["whatsapp"], lead["whatsapp_origem"] = wa, "site"
+    if redes:
+        for k, v in kit._find_socials(home).items():
+            lead[k] = lead[k] or v
+    if not lead["email"]:
+        achados = kit.extract_emails(home, site)
+        if not achados:
+            paginas = "".join(kit._fetch_html(u, timeout=8) for u in links_contato(home, site))
+            achados = kit.extract_emails(paginas, site)
+            if not lead["whatsapp"]:
+                wa = whatsapp_em(paginas)
+                if wa: lead["whatsapp"], lead["whatsapp_origem"] = wa, "site"
+        lead["email"] = ", ".join(achados)
+
+
+# ── Execução das buscas ────────────────────────────────────────────────────────
+class Cancelada(Exception):
+    pass
+
+def atualizar(b, **kw):
+    with lock:
+        b.update(kw)
+        b["atualizado_em"] = time.time()
+
+def rodar_job(b, corpo, rotulo):
+    _, raw = kit.req("POST", "/api/v1/jobs", corpo)
+    jid = json.loads(raw).get("id")
+    if not jid:
+        raise RuntimeError("O motor não devolveu id do job.")
+    with lock:
+        b["jobs_motor"].append(jid)
+    inicio = time.time()
+    while True:
+        if b.get("cancelar"):
+            raise Cancelada()
+        _, raw = kit.req("GET", f"/api/v1/jobs/{jid}")
+        st = json.loads(raw).get("Status")
+        atualizar(b, etapa=f"{rotulo} — {int(time.time() - inicio)}s")
+        if st == "ok":
+            break
+        if st == "failed":
+            raise RuntimeError("O Google recusou a busca (possível bloqueio temporário). Espere alguns minutos.")
+        if time.time() - inicio > corpo["max_time"] + 300:
+            raise RuntimeError("Tempo esgotado esperando o motor.")
+        time.sleep(5)
+    _, raw = kit.req("GET", f"/api/v1/jobs/{jid}/download")
+    return list(csv.DictReader(io.StringIO(raw.decode("utf-8", "replace"))))
+
+def executar(b):
+    p = b["parametros"]
+    t = TAMANHOS[p["tamanho"]]
+    atualizar(b, estado="rodando", etapa="Localizando a cidade no mapa…", iniciado_em=time.time(), parcial=0)
+    geo = localizar(p["cidade"], p["uf"], p.get("bairro"))
+    if not geo:
+        raise RuntimeError(f"Não encontrei \"{p['cidade']} - {p['uf']}\" no mapa.")
+    lat, lon, bbox = geo
+    onde = f"{p['bairro']}, {p['cidade']} - {p['uf']}" if p.get("bairro") else f"{p['cidade']} - {p['uf']}"
+    corpo = {"name": f"painel:{b['id'][:8]}", "keywords": [f"{n} em {onde}" for n in p["nichos"]],
+             "lang": "pt", "zoom": 15, "lat": str(lat), "lon": str(lon), "fast_mode": False,
+             "radius": 3000 if p.get("bairro") else 10000,
+             "depth": t["depth"], "email": True, "max_time": t["max_time"]}
+    usa_grid = t["grid"] and bbox and not p.get("bairro")
+    celulas = kit.grid_cells(bbox, t["grid"]) if usa_grid else [None]
+    linhas = []
+    for i, cel in enumerate(celulas, 1):
+        rotulo = (f"Buscando no Google Maps — região {i}/{len(celulas)}" if len(celulas) > 1
+                  else "Buscando no Google Maps")
+        atualizar(b, progresso={"atual": i - 1, "total": len(celulas), "fase": "maps"})
+        try:
+            novas = rodar_job(b, dict(corpo, **cel) if cel else corpo, rotulo)
+        except Cancelada:
+            raise
+        except Exception as e:
+            if len(celulas) == 1:
+                raise
+            with lock:
+                b["avisos"].append(f"Região {i} pulada: {e}")
+            continue
+        linhas = kit.dedupe(linhas + novas)
+        atualizar(b, parcial=len(linhas))
+    if usa_grid:
+        linhas = [r for r in linhas if kit.in_bbox(r, bbox)]
+    novos = [lead_de(r) for r in linhas]
+    if p.get("sem_site"):   # "Só me interessa quem não tem site"
+        fora = sum(1 for l in novos if site_proprio(l["site"]))
+        novos = [l for l in novos if not site_proprio(l["site"])]
+        if fora:
+            with lock:
+                b["avisos"].append(f"{fora} empresas com site próprio ficaram de fora (filtro “só quem não tem site”).")
+
+    com_site = [l for l in novos if l["site"]]
+    feitos = 0
+    atualizar(b, etapa=f"Visitando sites atrás de e-mail e WhatsApp — 0/{len(com_site)}",
+              progresso={"atual": 0, "total": len(com_site), "fase": "sites"})
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for _ in ex.map(lambda l: enriquecer(l, p.get("redes", True)), com_site):
+            feitos += 1
+            if b.get("cancelar"):
+                raise Cancelada()
+            atualizar(b, etapa=f"Visitando sites atrás de e-mail e WhatsApp — {feitos}/{len(com_site)}",
+                      progresso={"atual": feitos, "total": len(com_site), "fase": "sites"})
+    ids = mesclar_leads(b, novos)
+    ja_tinha = sum(1 for i in ids if len(leads[i]["buscas"]) > 1)
+    atualizar(b, lead_ids=ids, novos=len(ids) - ja_tinha, estado="concluida", etapa="Concluída",
+              concluido_em=time.time(), progresso=None)
+    salvar_leads()
+
+def trabalhador():
+    while True:
+        with fila_cond:
+            while not fila:
+                fila_cond.wait()
+            bid = fila.pop(0)
+            b = buscas.get(bid)
+        if not b or b.get("cancelar"):
+            continue
+        try:
+            executar(b)
+        except Cancelada:
+            atualizar(b, estado="cancelada", etapa="Cancelada", progresso=None)
+        except urllib.error.HTTPError as e:
+            atualizar(b, estado="erro", progresso=None,
+                      etapa=f"O motor recusou a busca (HTTP {e.code}: {e.read().decode(errors='replace')[:200]})")
+        except urllib.error.URLError as e:
+            atualizar(b, estado="erro", progresso=None,
+                      etapa=f"Motor fora do ar ({e.reason}). Abra o Docker e rode: docker compose up -d")
+        except Exception as e:
+            atualizar(b, estado="erro", etapa=str(e), progresso=None)
+        salvar_busca(b)
+
+
+# ── Visões para a API ──────────────────────────────────────────────────────────
+def resumo_busca(b):
+    ls = [leads[i] for i in b.get("lead_ids", []) if i in leads]
+    out = {k: b.get(k) for k in ("id", "parametros", "estado", "etapa", "progresso", "criado_em",
+                                 "iniciado_em", "concluido_em", "avisos", "parcial", "novos")}
+    out.update(total=len(ls),
+               com_whatsapp=sum(1 for l in ls if l["whatsapp"]),
+               com_email=sum(1 for l in ls if l["email"]),
+               sem_site=sum(1 for l in ls if not l["site"]),
+               posicao_fila=(fila.index(b["id"]) + 1) if b["id"] in fila else 0)
+    return out
+
+def lead_publico(l):
+    return ({k: v for k, v in l.items() if k != "historico"}
+            | {"n_hist": len(l.get("historico", [])), "bloqueado": lead_bloqueado(l)})
+
+def painel_inicio():
+    with lock:
+        ls = list(leads.values())
+        por_status = {s: 0 for s in STATUS_LEAD}
+        for l in ls:
+            por_status[l["status"]] = por_status.get(l["status"], 0) + 1
+        def top(campo, n=8):
+            c = {}
+            for l in ls:
+                if l.get(campo):
+                    c[l[campo]] = c.get(l[campo], 0) + 1
+            return sorted(c.items(), key=lambda x: -x[1])[:n]
+        eventos = []
+        for l in ls:
+            for e in l.get("historico", []):
+                if e["tipo"] != "criado":
+                    eventos.append(e | {"lead": l["id"], "nome": l["nome"]})
+        eventos.sort(key=lambda e: -e["t"])
+        semana = time.time() - 7 * 86400
+        return {
+            "total": len(ls),
+            "com_whatsapp": sum(1 for l in ls if l["whatsapp"]),
+            "com_email": sum(1 for l in ls if l["email"]),
+            "sem_site": sum(1 for l in ls if not l["site"]),
+            "por_status": por_status,
+            "contatos_semana": sum(1 for e in eventos if e["t"] >= semana and e["tipo"] == "whatsapp"),
+            "novos_semana": sum(1 for l in ls if l["criado_em"] >= semana),
+            "cidades": top("cidade"), "bairros": top("bairro"), "categorias": top("categoria"),
+            "eventos": eventos[:12],
+            "buscas_ativas": sum(1 for b in buscas.values() if b["estado"] in ("rodando", "na_fila")),
+        }
+
+def registrar(l, tipo, txt):
+    agora = time.time()
+    l.setdefault("historico", []).append({"t": agora, "tipo": tipo, "txt": txt})
+    l["atualizado_em"] = agora
+    if tipo == "whatsapp":
+        l["ultimo_contato"] = agora
+
+def motor_ok():
+    try:
+        kit.req("GET", "/api/v1/jobs")
+        return True
+    except Exception:
+        return False
+
+
+class EvolutionTimeout(RuntimeError):
+    """A requisição saiu, mas a resposta não chegou a tempo: o resultado é desconhecido."""
+
+
+def evolution_request(method, path, body=None, timeout=15):
+    base = os.environ.get("EVOLUTION_API_URL", "http://127.0.0.1:8081").rstrip("/")
+    key = os.environ.get("EVOLUTION_API_KEY", "")
+    if not key:
+        raise RuntimeError("Configure EVOLUTION_API_KEY no arquivo .env.")
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method,
+                                 headers={"apikey": key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Evolution API retornou erro HTTP {e.code}.") from None
+    except TimeoutError:
+        raise EvolutionTimeout("Evolution API não respondeu a tempo.") from None
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, TimeoutError):
+            raise EvolutionTimeout("Evolution API não respondeu a tempo.") from None
+        raise RuntimeError(f"Falha de conexão com a Evolution API: {e.reason}.") from None
+
+
+def evolution_estado():
+    instancia = os.environ.get("EVOLUTION_INSTANCE", "aragon")
+    try:
+        data = evolution_request("GET", f"/instance/connectionState/{urllib.parse.quote(instancia)}")
+        state = (data.get("instance") or {}).get("state") or data.get("state") or "desconectado"
+        return {"conectado": state == "open", "estado": state}
+    except Exception as e:
+        return {"conectado": False, "estado": "indisponível", "erro": str(e)}
+
+
+def evolution_conectar():
+    instancia = os.environ.get("EVOLUTION_INSTANCE", "aragon")
+    nome = urllib.parse.quote(instancia)
+    try:
+        evolution_request("POST", "/instance/create", {"instanceName": instancia, "integration": "WHATSAPP-BAILEYS"})
+    except RuntimeError as e:
+        if "HTTP 409" not in str(e):
+            raise
+    return evolution_request("GET", f"/instance/connect/{nome}")
+
+
+# ── Acompanhamento das mensagens enviadas (consulta periódica à Evolution) ──────
+# Na v2.3.8 as conversas são gravadas com JID "@lid", não com o telefone. Por isso
+# guardamos o key.id no envio, achamos esse registro e dele tiramos o JID da conversa.
+# A API ignora where.key.fromMe=false e filtro de data: filtramos aqui.
+MSG_JANELA = 14 * 86400          # acompanha por 14 dias após o envio
+MSG_CICLO = 30                   # segundos entre ciclos
+STATUS_NUM = {0: "ERROR", 1: "PENDING", 2: "SERVER_ACK", 3: "DELIVERY_ACK", 4: "READ", 5: "PLAYED"}
+STATUS_RANK = {"ERROR": -1, "PENDING": 0, "SERVER_ACK": 1, "DELIVERY_ACK": 2, "READ": 3, "PLAYED": 3}
+STATUS_MSG = {"ERROR": "erro", "PENDING": "enviando", "SERVER_ACK": "enviada",
+              "DELIVERY_ACK": "entregue", "READ": "lida", "PLAYED": "lida"}
+OPTOUT_RE = re.compile(r"\b(pare|parar|para de|sair|remov\w*|descadastr\w*|nao (quero|tenho interesse|me (mande|envie|chame|procure))"
+                       r"|sem interesse|nao,? obrigad\w*|stop|bloque\w*)\b")
+msgs_acordar = threading.Event()
+
+
+def salvar_mensagens():
+    with lock:
+        _grava(ARQ_MSGS, mensagens)
+
+
+def _status_evo(s):
+    s = STATUS_NUM.get(s, s) if isinstance(s, int) else str(s or "").upper()
+    return s if s in STATUS_RANK else ""
+
+
+def _texto_evo(rec):
+    m = rec.get("message") or {}
+    if isinstance(m.get("conversation"), str):
+        return m["conversation"]
+    for tipo in ("extendedTextMessage", "imageMessage", "videoMessage", "documentMessage"):
+        sub = m.get(tipo) or {}
+        if sub.get("text") or sub.get("caption"):
+            return sub.get("text") or sub.get("caption")
+    return f"[{rec.get('messageType') or 'mídia'}]"
+
+
+def _registros_evo(data):
+    m = data.get("messages", data) if isinstance(data, dict) else data
+    recs = m.get("records", []) if isinstance(m, dict) else m
+    return [r for r in recs or [] if isinstance(r, dict) and isinstance(r.get("key"), dict)]
+
+
+def _busca_evo(where=None, por_pagina=50):
+    inst = urllib.parse.quote(os.environ.get("EVOLUTION_INSTANCE", "aragon"))
+    corpo = {"page": 1, "offset": por_pagina}
+    if where is not None:
+        corpo["where"] = where
+    return _registros_evo(evolution_request("POST", f"/chat/findMessages/{inst}", corpo))
+
+
+def eh_optout(texto):
+    return bool(OPTOUT_RE.search(norm(texto)))
+
+
+def _tel_jid(j):
+    return re.sub(r"\D", "", str(j or "").split("@")[0]) if "@lid" not in str(j or "") else ""
+
+
+def mesmo_tel(a, b):
+    """Compara telefones/JIDs brasileiros com e sem o nono dígito (55 + DDD + 8 finais)."""
+    a, b = _tel_jid(a), _tel_jid(b)
+    return len(a) >= 10 and len(b) >= 10 and a[:4] == b[:4] and a[-8:] == b[-8:]
+
+
+def _da_conversa(k, m):
+    """A mensagem recebida (key) é da conversa deste envio? Na v2.3.8 a resposta chega com
+    remoteJid "@lid" e o telefone só em remoteJidAlt."""
+    rj = k.get("remoteJid")
+    if m.get("chat_lid") and rj == m["chat_lid"]:
+        return True
+    return mesmo_tel(rj, m.get("chat_jid")) or mesmo_tel(k.get("remoteJidAlt"), m.get("chat_jid"))
+
+
+def atualizar_mensagem(m, recentes):
+    """Atualiza status e respostas de um envio. `recentes`: últimas mensagens da instância (uma
+    consulta por ciclo, mais novas primeiro). Devolve True se mudou algo."""
+    mudou = False
+    if not m["id"].startswith("antigo-"):
+        recs = _busca_evo({"key": {"id": m["id"]}}, 5)
+        if recs:
+            r = recs[0]
+            if not m.get("chat_jid"):
+                m["chat_jid"] = r["key"].get("remoteJid")
+                mudou = True
+            sts = [_status_evo(u.get("status")) for u in r.get("MessageUpdate") or [] if isinstance(u, dict)]
+            sts.append(_status_evo(r.get("status")))
+            melhor = max((x for x in sts if x), key=lambda x: STATUS_RANK[x], default="")
+            if melhor and melhor != m.get("status") and (melhor == "ERROR" or STATUS_RANK[melhor] > STATUS_RANK.get(m.get("status"), -2)):
+                m["status"], m["status_em"] = melhor, time.time()
+                mudou = True
+    if not m.get("chat_jid"):
+        return mudou
+    candidatos = list(recentes)
+    if m.get("chat_lid"):   # respostas antigas, fora da janela das recentes
+        candidatos += _busca_evo({"key": {"remoteJid": m["chat_lid"]}})
+    ja = {x["id"] for x in m["respostas"]}
+    for r in candidatos:
+        k = r["key"]
+        if k.get("fromMe") or not k.get("id") or k["id"] in ja or not _da_conversa(k, m):
+            continue
+        if str(k.get("remoteJid", "")).endswith("@lid") and not m.get("chat_lid"):
+            m["chat_lid"] = k["remoteJid"]
+            mudou = True
+        if (r.get("messageTimestamp") or 0) >= m["enviado_em"] - 60:
+            m["respostas"].append({"id": k["id"], "t": r.get("messageTimestamp") or time.time(),
+                                   "texto": _texto_evo(r)[:1000]})
+            ja.add(k["id"])
+            mudou = True
+    m["respostas"].sort(key=lambda x: x["t"])
+    return mudou
+
+
+def importar_envios_antigos(recentes):
+    """Leads com "Enviado pela Evolution API" no histórico e sem registro em mensagens.json
+    (envios feitos antes da aba Mensagens existir) passam a ser acompanhados."""
+    agora = time.time()
+    with lock:
+        com_registro = {m["lead_id"] for m in mensagens.values()}
+        pend = [(l, e["t"]) for l in leads.values() if l["id"] not in com_registro
+                for e in l.get("historico", [])
+                if e["tipo"] == "whatsapp" and e["txt"] == "Enviado pela Evolution API" and agora - e["t"] < MSG_JANELA]
+    novos = 0
+    for l, t in pend:
+        tel = re.sub(r"\D", "", str(l.get("whatsapp") or ""))
+        achado = next((r for r in recentes if r["key"].get("fromMe") and abs((r.get("messageTimestamp") or 0) - t) < 120
+                       and (mesmo_tel(r["key"].get("remoteJid"), tel) or mesmo_tel(r["key"].get("remoteJidAlt"), tel))), None)
+        mid = achado["key"]["id"] if achado else f"antigo-{l['id']}"
+        with lock:
+            if mid in mensagens or any(m["lead_id"] == l["id"] for m in mensagens.values()):
+                continue
+            mensagens[mid] = {"id": mid, "lead_id": l["id"], "texto": _texto_evo(achado) if achado else "(enviada antes da aba Mensagens)",
+                              "enviado_em": t, "status": "", "status_em": t, "respostas": [], "verificado_em": 0,
+                              "chat_jid": (achado["key"].get("remoteJid") if achado else None) or f"{tel}@s.whatsapp.net",
+                              "importado": True}
+            novos += 1
+    if novos:
+        salvar_mensagens()
+
+
+def aplicar_respostas(m, novas):
+    """Respostas novas: registra no lead e move contatado → respondeu. Pedido de parar só vira sugestão."""
+    l = leads.get(m["lead_id"])
+    if not l:
+        return
+    for r in novas:
+        registrar(l, "resposta", f"Respondeu no WhatsApp: {r['texto'][:200]}")
+        if eh_optout(r["texto"]):
+            m["optout"] = True
+    if l["status"] == "contatado":
+        l["status"] = "respondeu"
+        registrar(l, "status", "Status: Respondeu")
+
+
+def ciclo_mensagens(forcar=False):
+    agora = time.time()
+    with lock:
+        alvo = []
+        for m in mensagens.values():
+            idade = agora - m["enviado_em"]
+            if idade > MSG_JANELA or m.get("incerto"):
+                continue
+            espera = MSG_CICLO if idade < 86400 else 300   # recentes a cada 30s; antigos a cada 5 min
+            if forcar or agora - m.get("verificado_em", 0) >= espera:
+                alvo.append(m["id"])
+    if (not alvo and importar_envios_antigos.feito) or not evolution_estado().get("conectado"):
+        return
+    try:
+        recentes = _busca_evo(None, 200)   # uma consulta por ciclo; filtramos por conversa aqui
+    except RuntimeError:
+        return
+    if not importar_envios_antigos.feito:
+        importar_envios_antigos(recentes)
+        importar_envios_antigos.feito = True
+        with lock:
+            alvo += [m["id"] for m in mensagens.values() if m.get("importado") and m["id"] not in alvo]
+    for mid in alvo:
+        with lock:
+            m = json.loads(json.dumps(mensagens.get(mid)))   # cópia: a rede roda fora do lock
+        if not m:
+            continue
+        antes = {x["id"] for x in m["respostas"]}
+        try:
+            atualizar_mensagem(m, recentes)
+            m.pop("erro_consulta", None)
+        except RuntimeError as e:
+            m["erro_consulta"] = str(e)
+        m["verificado_em"] = time.time()
+        with lock:
+            if mid not in mensagens:
+                continue
+            mensagens[mid] = m
+            novas = [x for x in m["respostas"] if x["id"] not in antes]
+            if novas:
+                aplicar_respostas(m, novas)
+                salvar_leads()
+    salvar_mensagens()
+
+
+importar_envios_antigos.feito = False
+
+
+def acompanhar_mensagens():
+    while True:
+        forcar = msgs_acordar.wait(MSG_CICLO)
+        msgs_acordar.clear()
+        try:
+            ciclo_mensagens(forcar)
+        except Exception as e:  # nunca derruba a thread
+            print(f"[mensagens] falha no ciclo: {e}", file=sys.stderr)
+
+
+# ── Limite diário e intervalo entre envios (no servidor, valem para qualquer aba) ──
+# A contagem vem de mensagens.json: envios confirmados e incertos (podem ter saído).
+LIMITE_MAX = 50            # teto de envios por dia, mesmo que o ajuste peça mais
+INTERVALO_MIN = 15         # piso de segundos entre envios
+
+
+def regras_envio():
+    e = config.get("envio") or {}
+    limite = min(LIMITE_MAX, max(1, int(e.get("limite") or 30)))
+    intervalo = min(600, max(INTERVALO_MIN, int(e.get("intervalo") or 30)))
+    return limite, intervalo
+
+
+def _dia(t):
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def estado_envio(agora=None):
+    agora = agora or time.time()
+    limite, intervalo = regras_envio()
+    with lock:
+        hoje = [m["enviado_em"] for m in mensagens.values() if _dia(m["enviado_em"]) == _dia(agora)]
+        ultimo = max((m["enviado_em"] for m in mensagens.values()), default=0)
+    espera = max(0, int(ultimo + intervalo - agora + 0.999))
+    return {"dia": _dia(agora), "limite": limite, "intervalo": intervalo, "enviados_hoje": len(hoje),
+            "restante": max(0, limite - len(hoje)), "espera": espera,
+            "limite_max": LIMITE_MAX, "intervalo_min": INTERVALO_MIN}
+
+
+def bloqueio_envio(agora=None):
+    """Mensagem de erro se não pode enviar agora; None se pode."""
+    e = estado_envio(agora)
+    if e["restante"] <= 0:
+        return f"Limite de {e['limite']} envios por dia atingido. Volte amanhã ou aumente o limite nos ajustes da fila."
+    if e["espera"] > 0:
+        return f"Aguarde {e['espera']}s entre um envio e outro."
+    return None
+
+
+def incerto_pendente(lid):
+    with lock:
+        return any(m.get("incerto") and m["lead_id"] == lid and not m.get("resolvido") for m in mensagens.values())
+
+
+# ── Follow-up único ─────────────────────────────────────────────────────────────
+# Uma segunda mensagem, uma vez só, para quem recebeu a primeira pela Evolution há
+# FOLLOWUP_DIAS dias e não respondeu. Depois de MSG_JANELA o painel para de acompanhar as
+# respostas, então o lead não entra mais (não dá para saber se ele respondeu).
+FOLLOWUP_DIAS = 3
+
+
+def followup_bloqueio(l, agora=None):
+    """None se o lead pode receber o follow-up agora; senão, o motivo."""
+    agora = agora or time.time()
+    if not l:
+        return "Lead não encontrado."
+    if lead_bloqueado(l):
+        return MSG_BLOQUEADO
+    if l.get("status") != "contatado" or l.get("fechado"):
+        return "O follow-up é só para leads em Contatado."
+    with lock:
+        ms = [m for m in mensagens.values() if m["lead_id"] == l["id"]]
+    if not ms:
+        return "Este lead não recebeu a primeira mensagem pela fila."
+    if any(m.get("followup") for m in ms):
+        return "Este lead já recebeu o follow-up. Não insista."
+    if any(m.get("respostas") for m in ms):
+        return "Este lead já respondeu."
+    if any(m.get("incerto") and not m.get("resolvido") for m in ms):
+        return "O último envio para este lead ficou incerto. Resolva na aba Mensagens."
+    ultimo = max(ms, key=lambda m: m["enviado_em"])
+    if ultimo.get("status") == "ERROR":
+        return "A primeira mensagem deu erro no WhatsApp."
+    idade = agora - ultimo["enviado_em"]
+    if idade < FOLLOWUP_DIAS * 86400:
+        return f"Ainda não passaram {FOLLOWUP_DIAS} dias desde a primeira mensagem."
+    if idade > MSG_JANELA:
+        return "A primeira mensagem tem mais de 14 dias. Esse lead esfriou."
+    return None
+
+
+def lista_followup(agora=None):
+    """Leads prontos para o follow-up (mais antigos primeiro) e quantos ainda estão esperando."""
+    agora = agora or time.time()
+    with lock:
+        ultimo = {}
+        for m in mensagens.values():
+            if m["enviado_em"] > ultimo.get(m["lead_id"], {"enviado_em": 0})["enviado_em"]:
+                ultimo[m["lead_id"]] = m
+        prontos, aguardando = [], 0
+        for lid, m in ultimo.items():
+            l = leads.get(lid)
+            motivo = followup_bloqueio(l, agora)
+            if motivo is None:
+                prontos.append({"lead_id": lid, "enviado_em": m["enviado_em"], "texto": m.get("texto", ""),
+                                "dias": int((agora - m["enviado_em"]) // 86400)})
+            elif motivo.startswith("Ainda não passaram"):
+                aguardando += 1
+    prontos.sort(key=lambda x: x["enviado_em"])
+    return {"dias": FOLLOWUP_DIAS, "prontos": prontos, "aguardando": aguardando}
+
+
+# ── Desempenho: taxa de resposta por tipo, modelo, categoria e cidade ────────────
+def _preenche(texto, l):
+    """Mesma troca de variáveis da fila (fila.html → preenche)."""
+    return (str(texto or "").replace("{nome}", l.get("nome") or "").replace("{cidade}", l.get("cidade") or "")
+            .replace("{bairro}", l.get("bairro") or "").replace("{categoria}", (l.get("categoria") or "").lower()))
+
+
+def modelo_do_envio(m, l, tpls):
+    """(id, nome) do modelo usado. Envios novos trazem o id gravado; os antigos são identificados
+    comparando o texto com cada modelo preenchido com os dados do lead."""
+    if m.get("modelo"):
+        t = tpls.get(m["modelo"])
+        return m["modelo"], (t or {}).get("nome") or m.get("modelo_nome") or "Modelo apagado"
+    melhor, nota = None, 0.7   # abaixo disso o texto foi reescrito demais para dizer de qual modelo veio
+    for t in tpls.values():
+        if bool(t.get("followup")) != bool(m.get("followup")):
+            continue
+        r = difflib.SequenceMatcher(None, _preenche(t.get("texto"), l), m.get("texto") or "").ratio()
+        if r >= nota:
+            melhor, nota = t, r
+    return (melhor["id"], melhor["nome"]) if melhor else ("", "Sem modelo identificado")
+
+
+def _linha(nome, itens, **extra):
+    """itens: dicts com rank (status), resp e optout. Taxas sobre o total enviado."""
+    n = len(itens)
+    conta = lambda f: sum(1 for i in itens if f(i))
+    resp = conta(lambda i: i["resp"])
+    return {"nome": nome, "enviadas": n, "entregues": conta(lambda i: i["rank"] >= 2),
+            "lidas": conta(lambda i: i["rank"] >= 3), "respondidas": resp,
+            "optout": conta(lambda i: i["optout"]), "taxa": resp / n if n else 0} | extra
+
+
+def _agrupa(itens, chave, top=None):
+    grupos = {}
+    for i in itens:
+        grupos.setdefault(chave(i), []).append(i)
+    linhas = sorted((_linha(k or "Não informado", v) for k, v in grupos.items()), key=lambda x: (-x["enviadas"], x["nome"]))
+    if top and len(linhas) > top:   # o resto vira "Outras", nunca some da conta
+        resto = [i for i in itens if (chave(i) or "Não informado") not in {x["nome"] for x in linhas[:top]}]
+        linhas = linhas[:top] + [_linha("Outras", resto)]
+    return linhas
+
+
+def desempenho(dias=30, agora=None):
+    """Envios pela fila no período (incertos não resolvidos ficam fora). Cada resposta conta só para
+    o último envio feito antes dela: resposta ao follow-up não vale para a primeira mensagem."""
+    agora = agora or time.time()
+    desde = agora - dias * 86400 if dias else 0
+    with lock:
+        tpls = {t["id"]: t for t in config.get("templates", [])}
+        por_lead = {}
+        for m in mensagens.values():
+            if not (m.get("incerto") and not m.get("resolvido")):
+                por_lead.setdefault(m["lead_id"], []).append(m)
+        envios, contatos = [], []
+        for lid, ms in por_lead.items():
+            ms.sort(key=lambda m: m["enviado_em"])
+            l = leads.get(lid) or {}
+            respostas = {}
+            for m in ms:
+                for r in m.get("respostas") or []:
+                    respostas.setdefault(r["id"], r)
+            dono = {m["id"]: [] for m in ms}
+            for r in respostas.values():
+                antes = [m for m in ms if m["enviado_em"] - 60 <= (r.get("t") or 0)]
+                if antes:
+                    dono[antes[-1]["id"]].append(r)
+            no_periodo = []
+            for m in ms:
+                if m["enviado_em"] < desde:
+                    continue
+                rs = dono[m["id"]]
+                mid, mnome = modelo_do_envio(m, l, tpls)
+                i = {"rank": 3 if rs else STATUS_RANK.get(m.get("status"), -2), "resp": bool(rs),
+                     "optout": any(eh_optout(r.get("texto", "")) for r in rs), "followup": bool(m.get("followup")),
+                     "modelo": mid, "modelo_nome": mnome, "recente": agora - m["enviado_em"] < 2 * 86400 and not rs}
+                envios.append(i)
+                no_periodo.append(i)
+            if no_periodo:   # por lead: respondeu se respondeu a qualquer envio do período
+                contatos.append({"rank": max(i["rank"] for i in no_periodo), "resp": any(i["resp"] for i in no_periodo),
+                                 "optout": any(i["optout"] for i in no_periodo),
+                                 "categoria": l.get("categoria") or "", "cidade": l.get("cidade") or ""})
+    nomes_modelo = {}
+    for i in envios:
+        nomes_modelo[i["modelo"] or i["modelo_nome"]] = i["modelo_nome"]
+    por_modelo = _agrupa(envios, lambda i: i["modelo"] or i["modelo_nome"])
+    for linha in por_modelo:
+        chave = linha["nome"]
+        linha["nome"] = nomes_modelo.get(chave, chave)
+        linha["followup"] = bool((tpls.get(chave) or {}).get("followup"))
+    return {
+        "dias": dias,
+        "total": _linha("Total", envios),
+        "leads": _linha("Leads", contatos),
+        "recentes": sum(1 for i in envios if i["recente"]),
+        "por_tipo": _agrupa(envios, lambda i: "Follow-up" if i["followup"] else "Primeiro contato"),
+        "por_modelo": por_modelo,
+        "por_categoria": _agrupa(contatos, lambda i: i["categoria"], top=12),
+        "por_cidade": _agrupa(contatos, lambda i: i["cidade"], top=12),
+    }
+
+
+def lista_mensagens():
+    with lock:
+        out = []
+        for m in sorted(mensagens.values(), key=lambda x: -x["enviado_em"])[:300]:
+            l = leads.get(m["lead_id"]) or {}
+            rotulo = ("incerta" if m.get("incerto") and not m.get("resolvido")
+                      else "respondida" if m["respostas"] else STATUS_MSG.get(m.get("status"), "enviada"))
+            out.append(m | {"rotulo": rotulo,
+                            "lead": {"nome": l.get("nome", "(lead removido)"), "status": l.get("status"),
+                                     "categoria": l.get("categoria", ""), "bairro": l.get("bairro", ""),
+                                     "cidade": l.get("cidade", ""), "obs": l.get("obs", "")}})
+        return out
+
+
+# ── Bloqueio de quem pediu para não receber mensagens (LGPD) ────────────────────
+# Vale por telefone, não por lead: se uma busca futura trouxer a mesma empresa com outro
+# cadastro no Maps, ou se o número for digitado à mão, ele continua bloqueado.
+def chave_tel(bruto):
+    d, _ = telefone_br(str(bruto or ""))
+    return d[:4] + d[-8:] if d.startswith("55") and len(d) >= 12 else ""
+
+
+def tel_bloqueado(bruto):
+    k = chave_tel(bruto)
+    return bool(k) and k in bloqueados
+
+
+def lead_bloqueado(l):
+    return any(tel_bloqueado(l.get(c)) for c in ("whatsapp", "tel_digitos") if l.get(c))
+
+
+MSG_BLOQUEADO = "Este número pediu para não receber mensagens e está bloqueado. Se for engano, desbloqueie em Configurações."
+
+
+def bloquear(tel, motivo, lead=None, aplicar=True):
+    """Bloqueia o número. Com aplicar=True, todo lead com esse número (exceto clientes fechados)
+    vira "descartado" com o motivo em obs. Devolve a chave ou "" se o número for inválido."""
+    k = chave_tel(tel)
+    if not k:
+        return ""
+    agora = time.time()
+    motivo = (motivo or "Pediu para não receber mensagens").strip()[:300]
+    with lock:
+        novo = k not in bloqueados
+        if novo:
+            bloqueados[k] = {"chave": k, "tel": telefone_br(str(tel))[0], "motivo": motivo, "t": agora,
+                             "lead_id": lead["id"] if lead else "", "nome": lead["nome"] if lead else ""}
+        if aplicar:
+            linha = f"Bloqueado em {time.strftime('%d/%m/%Y', time.localtime(agora))}: {motivo}"
+            for l in leads.values():
+                if not any(chave_tel(l.get(c)) == k for c in ("whatsapp", "tel_digitos") if l.get(c)):
+                    continue
+                if l["status"] not in ("descartado", "fechado"):
+                    l["status"] = "descartado"
+                    registrar(l, "status", "Status: Descartado")
+                if linha not in (l.get("obs") or ""):
+                    l["obs"] = ((l.get("obs") or "") + "\n" + linha).strip()[:2000]
+                registrar(l, "nota", f"Número bloqueado: {motivo}")
+            salvar_leads()
+        if novo:
+            salvar_bloqueados()
+    return k
+
+
+def migrar_bloqueios():
+    """Descartes feitos pela aba Mensagens antes da lista de bloqueio existir viram bloqueio."""
+    for l in list(leads.values()):
+        if l["status"] == "descartado" and "Pediu para não receber mensagens" in (l.get("obs") or ""):
+            bloquear(l.get("whatsapp") or l.get("tel_digitos"), "Pediu para não receber mensagens (descarte anterior)",
+                     l, aplicar=False)
+
+
+def desbloquear(k):
+    with lock:
+        b = bloqueados.pop(k, None)
+        if not b:
+            return False
+        for l in leads.values():
+            if any(chave_tel(l.get(c)) == k for c in ("whatsapp", "tel_digitos") if l.get(c)):
+                registrar(l, "nota", "Número desbloqueado (o status não muda sozinho)")
+        salvar_bloqueados()
+        salvar_leads()
+    return True
+
+
+# ── Edição manual dos dados do lead ─────────────────────────────────────────────
+CAMPOS_EDITAVEIS = {"nome": 200, "categoria": 120, "whatsapp": 30, "email": 300, "site": 300, "instagram": 300,
+                    "endereco": 300, "bairro": 120, "cidade": 120, "uf": 2}
+ROTULO_CAMPO = {"nome": "nome", "categoria": "categoria", "whatsapp": "WhatsApp", "email": "e-mail", "site": "site",
+                "instagram": "Instagram", "endereco": "endereço", "bairro": "bairro", "cidade": "cidade", "uf": "UF"}
+
+
+def editar_dados(l, dados):
+    """Aplica a edição manual. Devolve (código, corpo) de erro, ou None se deu certo."""
+    novos = {}
+    for k, limite in CAMPOS_EDITAVEIS.items():
+        if k in dados:
+            v = str(dados[k] if dados[k] is not None else "").strip()[:limite]
+            novos[k] = v.upper() if k == "uf" else v
+    if "nome" in novos and not novos["nome"]:
+        return 400, {"erro": "O nome não pode ficar vazio."}
+    if novos.get("whatsapp"):
+        tel, tipo = telefone_br(novos["whatsapp"])
+        if tipo not in ("celular", "fixo"):
+            return 400, {"erro": "WhatsApp inválido. Use DDD + número, por exemplo (48) 99999-0000."}
+        if tel_bloqueado(tel) and not mesmo_tel(tel, l.get("whatsapp")):
+            return 409, {"erro": MSG_BLOQUEADO}
+        novos["whatsapp"] = tel
+    with lock:
+        if novos.get("whatsapp") and not mesmo_tel(novos["whatsapp"], l.get("whatsapp")):
+            igual = next((x for x in leads.values() if x["id"] != l["id"] and
+                          (mesmo_tel(x.get("whatsapp"), novos["whatsapp"]) or mesmo_tel(x.get("tel_digitos"), novos["whatsapp"]))), None)
+            if igual:
+                return 409, {"erro": f"Esse número já está no lead “{igual['nome']}”.", "lead_id": igual["id"]}
+        mudou = [k for k, v in novos.items() if str(l.get(k) or "") != v]
+        if not mudou:
+            return None
+        for k in mudou:
+            l[k] = novos[k]
+        if "whatsapp" in mudou:
+            l["whatsapp_origem"] = "manual" if l["whatsapp"] else ""
+        l["editados"] = sorted(set(l.get("editados") or []) | set(mudou))
+        registrar(l, "nota", "Dados editados: " + ", ".join(ROTULO_CAMPO[k] for k in mudou))
+    return None
+
+
+# ── HTTP ───────────────────────────────────────────────────────────────────────
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _envia(self, code, corpo, tipo="application/json; charset=utf-8"):
+        dados = corpo if isinstance(corpo, bytes) else json.dumps(corpo, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(dados)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(dados)
+
+    def _arquivo_static(self, caminho, tipo, prefix=True):
+        if prefix:
+            caminho = os.path.join("painel", caminho)
+        caminho_abs = os.path.join(HERE, caminho)
+        with open(caminho_abs, "rb") as f:
+            dados = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(dados)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(dados)
+        return None
+
+    def _corpo(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def _rota(self):
+        return urllib.parse.urlparse(self.path).path
+
+    def do_GET(self):
+        path = self._rota()
+        if path in ("/", "/index.html"):
+            with open(os.path.join(HERE, "index.html"), "rb") as f:
+                return self._envia(200, f.read(), "text/html; charset=utf-8")
+        if path == "/api/status":
+            return self._envia(200, {"motor": motor_ok(), "fila": len(fila)})
+        if path == "/api/whatsapp/estado":
+            return self._envia(200, evolution_estado())
+        if path == "/api/mensagens":
+            return self._envia(200, lista_mensagens())
+        if path == "/api/envio":
+            return self._envia(200, estado_envio())
+        if path == "/api/backups":
+            return self._envia(200, estado_backup())
+        if path == "/api/followup":
+            return self._envia(200, lista_followup())
+        if path == "/api/desempenho":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                dias = max(0, min(3650, int((q.get("dias") or ["30"])[0])))
+            except ValueError:
+                dias = 30
+            return self._envia(200, desempenho(dias))
+        if path == "/api/municipios":
+            return self._envia(200, [{k: m[k] for k in ("n", "uf", "ddd", "cap")} for m in municipios()])
+        if path == "/api/inicio":
+            return self._envia(200, painel_inicio())
+        if path == "/api/config":
+            return self._envia(200, config)
+        if path == "/fila":
+            self._arquivo_static("fila.html", "text/html; charset=utf-8", prefix=False)
+            return None
+        if path == "/api/buscas":
+            with lock:
+                lista = sorted((resumo_busca(b) for b in buscas.values()), key=lambda x: -x["criado_em"])
+            return self._envia(200, lista)
+        m = re.fullmatch(r"/api/buscas/([\w-]+)", path)
+        if m and m.group(1) in buscas:
+            with lock:
+                b = buscas[m.group(1)]
+                return self._envia(200, resumo_busca(b) | {"lead_ids": b.get("lead_ids", [])})
+        if path == "/api/leads":
+            with lock:
+                return self._envia(200, [lead_publico(l) for l in leads.values()])
+        m = re.fullmatch(r"/api/leads/([\w-]+)", path)
+        if m and m.group(1) in leads:
+            with lock:
+                return self._envia(200, leads[m.group(1)] | {"bloqueado": lead_bloqueado(leads[m.group(1)])})
+        if path == "/api/bloqueados":
+            with lock:
+                return self._envia(200, sorted(bloqueados.values(), key=lambda b: -b["t"]))
+        self._envia(404, {"erro": "não encontrado"})
+
+    def do_POST(self):
+        path = self._rota()
+        if path == "/api/backups":
+            global backup_erro
+            try:
+                fazer_backup()
+            except OSError as e:
+                backup_erro = f"{time.strftime('%d/%m %H:%M')}: {e}"
+                return self._envia(500, {"erro": f"Não consegui gravar o backup: {e}"})
+            backup_erro = None
+            return self._envia(200, estado_backup())
+        if path == "/api/whatsapp/qr":
+            try:
+                data = evolution_conectar()
+            except RuntimeError as e:
+                return self._envia(502, {"erro": str(e)})
+            qr = data.get("qrcode") or data.get("base64")
+            if isinstance(qr, dict):
+                qr = qr.get("base64")
+            if not isinstance(qr, str) or not qr:
+                return self._envia(502, {"erro": "Evolution API não devolveu QR code em imagem. Confira o estado da instância."})
+            return self._envia(200, {"qr": qr, "estado": (data.get("instance") or {}).get("state")})
+        m = re.fullmatch(r"/api/mensagens/(incerto-[0-9a-f]+)/resolver", path)
+        if m:
+            saiu = self._corpo().get("saiu")
+            if not isinstance(saiu, bool):
+                return self._envia(400, {"erro": "Informe se a mensagem saiu."})
+            with lock:
+                msg = mensagens.get(m.group(1))
+                if not msg or not msg.get("incerto") or msg.get("resolvido"):
+                    return self._envia(404, {"erro": "Envio incerto não encontrado."})
+                l = leads.get(msg["lead_id"])
+                if saiu:      # conferido no WhatsApp: conta como contato
+                    msg.update(resolvido=True, status="SERVER_ACK")
+                    if l:
+                        registrar(l, "whatsapp", "Envio incerto conferido: a mensagem saiu")
+                        if l["status"] == "novo" and config.get("auto_contatado", True):
+                            l["status"] = "contatado"
+                            registrar(l, "status", "Status: Contatado")
+                else:         # não saiu: some da contagem e libera o lead
+                    del mensagens[m.group(1)]
+                    if l:
+                        registrar(l, "nota", "Envio incerto conferido: a mensagem não saiu")
+                salvar_mensagens()
+                salvar_leads()
+            return self._envia(200, {"ok": True, "envio": estado_envio()})
+        if path == "/api/mensagens/verificar":
+            msgs_acordar.set()
+            return self._envia(202, {"ok": True})
+        if path == "/api/whatsapp/enviar":
+            d = self._corpo()
+            lid = str(d.get("lead_id") or "")
+            texto = str(d.get("texto") or "").strip()
+            followup = d.get("followup") is True
+            with lock:
+                t = next((t for t in config.get("templates", []) if t["id"] == d.get("modelo")), None)
+            modelo = {"modelo": t["id"], "modelo_nome": t["nome"]} if t else {}
+            if d.get("confirmado") is not True:
+                return self._envia(400, {"erro": "Confirme o envio da mensagem."})
+            with lock:
+                l = leads.get(lid)
+                telefone = re.sub(r"\D", "", str(l.get("whatsapp") or "")) if l else ""
+                elegivel = bool(l and l.get("status") == "novo" and not l.get("fechado"))
+                if l and lead_bloqueado(l):
+                    return self._envia(403, {"erro": MSG_BLOQUEADO})
+                if followup:
+                    motivo = followup_bloqueio(l)
+                    if motivo:
+                        return self._envia(400, {"erro": motivo})
+                    elegivel = True
+                if not elegivel or not (10 <= len(telefone) <= 15) or not texto or len(texto) > 2000:
+                    return self._envia(400, {"erro": "Lead não elegível, telefone ou mensagem inválidos."})
+                if whatsapp_envios_ativos:   # um envio por vez no painel inteiro
+                    return self._envia(409, {"erro": "Já há um envio em andamento. Aguarde ele terminar."})
+                if incerto_pendente(lid):
+                    return self._envia(409, {"erro": "O último envio para este lead ficou incerto. Confira no WhatsApp "
+                                                     "e resolva na aba Mensagens antes de enviar de novo."})
+                bloqueio = bloqueio_envio()
+                if bloqueio:
+                    return self._envia(429, {"erro": bloqueio, "envio": estado_envio()})
+                whatsapp_envios_ativos.add(lid)
+            try:
+                if not evolution_estado().get("conectado"):
+                    return self._envia(409, {"erro": "WhatsApp não conectado."})
+                instancia = urllib.parse.quote(os.environ.get("EVOLUTION_INSTANCE", "aragon"))
+                try:
+                    resp = evolution_request("POST", f"/message/sendText/{instancia}",
+                                             {"number": telefone, "text": texto}, timeout=40)
+                except EvolutionTimeout:
+                    # A mensagem pode ter saído: conta no limite, aparece como "incerta" na aba
+                    # Mensagens e bloqueia novo envio a este lead até o usuário conferir.
+                    agora = time.time()
+                    with lock:
+                        mid = "incerto-" + uuid.uuid4().hex[:12]
+                        mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
+                                          "status": "", "status_em": agora, "chat_jid": None, "respostas": [],
+                                          "verificado_em": 0, "incerto": True, "followup": followup} | modelo
+                        salvar_mensagens()
+                        registrar(l, "nota", ("Follow-up" if followup else "Envio") +
+                                  " pelo WhatsApp com resultado incerto (sem resposta da Evolution API)")
+                        salvar_leads()
+                    return self._envia(504, {"erro": "Resultado incerto: a Evolution API não respondeu a tempo. "
+                                                     "Confira no WhatsApp se a mensagem saiu antes de tentar de novo.",
+                                             "incerto": True})
+                if not (resp.get("key") or {}).get("id"):
+                    return self._envia(502, {"erro": "Evolution API não confirmou o envio."})
+                agora = time.time()
+                with lock:
+                    mid = resp["key"]["id"]
+                    mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
+                                      "status": _status_evo(resp.get("status")) or "PENDING", "status_em": agora,
+                                      "chat_jid": None, "respostas": [], "verificado_em": 0, "followup": followup} | modelo
+                    salvar_mensagens()
+                    registrar(l, "whatsapp", "Follow-up enviado pela Evolution API" if followup else "Enviado pela Evolution API")
+                    if l["status"] == "novo" and config.get("auto_contatado", True):
+                        l["status"] = "contatado"
+                        registrar(l, "status", "Status: Contatado")
+                    salvar_leads()
+                return self._envia(200, {"enviado": True, "envio": estado_envio()})
+            except RuntimeError as e:
+                return self._envia(502, {"erro": str(e)})
+            finally:
+                with lock:
+                    whatsapp_envios_ativos.discard(lid)
+
+        if path == "/api/buscas":
+            d = self._corpo()
+            nichos = [n.strip() for n in re.split(r"[\n,;]", d.get("nichos", "")) if n.strip()][:10]
+            if not nichos or not d.get("cidade") or not d.get("uf"):
+                return self._envia(400, {"erro": "Informe o nicho e a cidade."})
+            if d.get("tamanho") not in TAMANHOS:
+                d["tamanho"] = "padrao"
+            sem_site = bool(d.get("sem_site", False))
+            bid = uuid.uuid4().hex
+            b = {"id": bid, "criado_em": time.time(), "estado": "na_fila", "etapa": "Na fila",
+                 "parametros": {"nichos": nichos, "cidade": d["cidade"].strip(), "uf": d["uf"].strip().upper(),
+                                "bairro": (d.get("bairro") or "").strip(), "tamanho": d["tamanho"],
+                                "redes": bool(d.get("redes", True)), "sem_site": sem_site},
+                 "jobs_motor": [], "avisos": [], "lead_ids": [], "progresso": None}
+            with fila_cond:
+                buscas[bid] = b
+                fila.append(bid)
+                fila_cond.notify()
+            salvar_busca(b)
+            return self._envia(201, resumo_busca(b))
+        m = re.fullmatch(r"/api/buscas/([\w-]+)/(cancelar|repetir)", path)
+        if m and m.group(1) in buscas:
+            b = buscas[m.group(1)]
+            with fila_cond:
+                if m.group(2) == "cancelar":
+                    b["cancelar"] = True
+                    if b["id"] in fila:
+                        fila.remove(b["id"])
+                        b["estado"], b["etapa"] = "cancelada", "Cancelada"
+                elif b["estado"] not in ("rodando", "na_fila"):
+                    b.update(estado="na_fila", etapa="Na fila", cancelar=False, avisos=[], progresso=None)
+                    fila.append(b["id"])
+                    fila_cond.notify()
+            salvar_busca(b)
+            return self._envia(200, resumo_busca(b))
+        m = re.fullmatch(r"/api/leads/([\w-]+)/evento", path)
+        if m and m.group(1) in leads:
+            d, l = self._corpo(), leads[m.group(1)]
+            with lock:
+                tipo = d.get("tipo") if d.get("tipo") in ("whatsapp", "ligacao", "email", "nota") else "nota"
+                txt = str(d.get("txt") or "")[:2000]
+                if tipo == "nota" and not txt.strip():
+                    return self._envia(400, {"erro": "Escreva a anotação."})
+                registrar(l, tipo, txt)
+                if tipo in ("whatsapp", "ligacao", "email") and l["status"] == "novo" and config.get("auto_contatado", True):
+                    l["status"] = "contatado"
+                    registrar(l, "status", "Status: Contatado")
+            salvar_leads()
+            return self._envia(200, l)
+        if path == "/api/leads":   # lead cadastrado à mão (indicação, teste)
+            d = self._corpo()
+            nome = str(d.get("nome") or "").strip()[:200]
+            tel, tipo = telefone_br(str(d.get("whatsapp") or ""))
+            if not nome:
+                return self._envia(400, {"erro": "Informe o nome."})
+            if tipo not in ("celular", "fixo"):
+                return self._envia(400, {"erro": "WhatsApp inválido. Use DDD + número, por exemplo (48) 99999-0000."})
+            if tel_bloqueado(tel):
+                return self._envia(409, {"erro": MSG_BLOQUEADO})
+            with lock:
+                igual = next((l for l in leads.values()
+                              if mesmo_tel(l.get("whatsapp"), tel) or mesmo_tel(l.get("tel_digitos"), tel)), None)
+                if igual:
+                    return self._envia(409, {"erro": f"Esse número já está no lead “{igual['nome']}”.", "lead_id": igual["id"]})
+                agora = time.time()
+                lid = "manual-" + uuid.uuid4().hex[:10]
+                l = {k: "" for k in CAMPOS_CONTATO}
+                l.update(id=lid, nome=nome, telefone=formata_tel(tel), tel_digitos=tel, tel_tipo=tipo,
+                         whatsapp=tel, whatsapp_origem="manual", nota=0, avaliacoes=0, fechado=False,
+                         categoria=str(d.get("categoria") or "").strip()[:120],
+                         cidade=str(d.get("cidade") or "").strip()[:120],
+                         uf=str(d.get("uf") or "").strip().upper()[:2],
+                         bairro=str(d.get("bairro") or "").strip()[:120],
+                         obs=str(d.get("obs") or "").strip()[:2000],
+                         status="novo", buscas=[], nicho="", criado_em=agora, atualizado_em=agora,
+                         ultimo_contato=None, historico=[{"t": agora, "tipo": "criado", "txt": "Cadastrado manualmente"}])
+                if l["obs"]:
+                    l["historico"].append({"t": agora, "tipo": "nota", "txt": l["obs"]})
+                leads[lid] = l
+                salvar_leads()
+            return self._envia(201, l)
+        if path == "/api/bloqueados":
+            d = self._corpo()
+            l = leads.get(str(d.get("lead_id") or ""))
+            tel = d.get("telefone") or (l and (l.get("whatsapp") or l.get("tel_digitos")))
+            k = bloquear(tel, str(d.get("motivo") or ""), l)
+            if not k:
+                return self._envia(400, {"erro": "Telefone inválido para bloqueio."})
+            with lock:
+                return self._envia(200, {"bloqueio": bloqueados[k], "lead": (l | {"bloqueado": True}) if l else None})
+        if path == "/api/leads/lote":
+            d = self._corpo()
+            if d.get("status") not in STATUS_LEAD:
+                return self._envia(400, {"erro": "status inválido"})
+            n = 0
+            with lock:
+                for lid in d.get("ids", []):
+                    l = leads.get(lid)
+                    if l and l["status"] != d["status"]:
+                        l["status"] = d["status"]
+                        registrar(l, "status", f"Status: {NOME_STATUS[d['status']]}")
+                        n += 1
+            salvar_leads()
+            return self._envia(200, {"alterados": n})
+        self._envia(404, {"erro": "não encontrado"})
+
+    def do_PATCH(self):
+        m = re.fullmatch(r"/api/leads/([\w-]+)", self._rota())
+        if not m or m.group(1) not in leads:
+            return self._envia(404, {"erro": "não encontrado"})
+        d, l = self._corpo(), leads[m.group(1)]
+        if isinstance(d.get("dados"), dict):
+            erro = editar_dados(l, d["dados"])
+            if erro:
+                return self._envia(erro[0], erro[1])
+        with lock:
+            if d.get("status") in STATUS_LEAD and d["status"] != l["status"]:
+                l["status"] = d["status"]
+                registrar(l, "status", f"Status: {NOME_STATUS[d['status']]}")
+            if "obs" in d:
+                l["obs"] = str(d["obs"])[:2000]
+                l["atualizado_em"] = time.time()
+        salvar_leads()
+        self._envia(200, l)
+
+    def do_PUT(self):
+        if self._rota() == "/api/envio":
+            d = self._corpo()
+            try:
+                limite, intervalo = int(d.get("limite")), int(d.get("intervalo"))
+            except (TypeError, ValueError):
+                return self._envia(400, {"erro": "Informe limite e intervalo como números."})
+            with lock:
+                config["envio"] = {"limite": min(LIMITE_MAX, max(1, limite)),
+                                   "intervalo": min(600, max(INTERVALO_MIN, intervalo))}
+            salvar_config()
+            return self._envia(200, estado_envio())
+        if self._rota() != "/api/config":
+            return self._envia(404, {"erro": "não encontrado"})
+        d = self._corpo()
+        tpls = [{"id": str(t.get("id") or uuid.uuid4().hex[:8]), "nome": str(t.get("nome") or "Sem nome")[:80],
+                 "texto": str(t.get("texto") or "")[:2000], "followup": bool(t.get("followup"))}
+                for t in d.get("templates", [])][:30]
+        with lock:
+            config["templates"] = tpls or CONFIG_PADRAO["templates"]
+            ids = [t["id"] for t in config["templates"]]
+            config["padrao"] = d.get("padrao") if d.get("padrao") in ids else ids[0]
+            config["auto_contatado"] = bool(d.get("auto_contatado", True))
+        salvar_config()
+        self._envia(200, config)
+
+    def do_DELETE(self):
+        mb = re.fullmatch(r"/api/bloqueados/(\d{10,14})", self._rota())
+        if mb:
+            if not desbloquear(mb.group(1)):
+                return self._envia(404, {"erro": "Número não está bloqueado."})
+            return self._envia(200, {"ok": True})
+        m = re.fullmatch(r"/api/buscas/([\w-]+)", self._rota())
+        if not m or m.group(1) not in buscas:
+            return self._envia(404, {"erro": "não encontrado"})
+        manter_trabalhados = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("leads") != ["apagar"]
+        with lock:
+            b = buscas.pop(m.group(1))
+            b["cancelar"] = True
+            if b["id"] in fila:
+                fila.remove(b["id"])
+            for lid in b.get("lead_ids", []):
+                l = leads.get(lid)
+                if not l:
+                    continue
+                if b["id"] in l["buscas"]:
+                    l["buscas"].remove(b["id"])
+                trabalhado = l["status"] != "novo" or l.get("obs") or len(l.get("historico", [])) > 1
+                if not l["buscas"] and not (manter_trabalhados and trabalhado):
+                    del leads[lid]
+        try:
+            os.remove(os.path.join(DIR_BUSCAS, f"{b['id']}.json"))
+        except OSError:
+            pass
+        salvar_leads()
+        for jid in b.get("jobs_motor", []):
+            try:
+                kit.req("DELETE", f"/api/v1/jobs/{jid}")
+            except Exception:
+                pass
+        self._envia(200, {"ok": True})
+
+
+def main():
+    carregar()
+    threading.Thread(target=trabalhador, daemon=True).start()
+    threading.Thread(target=acompanhar_mensagens, daemon=True).start()
+    threading.Thread(target=backups_diarios, daemon=True).start()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    try:  # o navegador pode resolver "localhost" como ::1 (IPv6); continua só local
+        class H6(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+        threading.Thread(target=H6(("::1", PORT), H).serve_forever, daemon=True).start()
+    except OSError:
+        pass
+    url = f"http://localhost:{PORT}"
+    print(f"Painel de prospecção rodando em {url}  (Ctrl+C para parar)")
+    if not motor_ok():
+        print("⚠  Motor fora do ar em", kit.BASE, "— abra o Docker e rode: docker compose up -d")
+    if "--sem-navegador" not in sys.argv:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+"""Testes offline do painel (biblioteca padrão, sem rede, sem Evolution de verdade).
+A Evolution API é simulada no formato real da v2.3.8 e os dados vão para uma pasta
+temporária: nada é lido nem gravado em painel/dados.
+Rodar: python3 painel/test_painel.py"""
+import importlib.util, json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request, zipfile
+from http.server import ThreadingHTTPServer
+
+_spec = importlib.util.spec_from_file_location(
+    "server", os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py"))
+srv = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(srv)
+
+
+class Base(unittest.TestCase):
+    """Isola o estado global do servidor em uma pasta temporária a cada teste."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "evolution_request")}
+        srv.ARQ_MSGS, srv.ARQ_LEADS, srv.ARQ_CONFIG, srv.ARQ_BLOQ = (
+            os.path.join(self.tmp, n) for n in ("m.json", "l.json", "c.json", "b.json"))
+        srv.leads.clear(); srv.mensagens.clear(); srv.whatsapp_envios_ativos.clear(); srv.bloqueados.clear()
+        srv.config.clear(); srv.config.update(json.loads(json.dumps(srv.CONFIG_PADRAO)))
+        srv.importar_envios_antigos.feito = False
+        self.chamadas = []
+
+    def tearDown(self):
+        for n, v in self._orig.items():
+            setattr(srv, n, v)
+
+    def evolution(self, recentes=(), por_id=None, envio=None):
+        """Simula a Evolution: findMessages sem where devolve `recentes` (mais novas primeiro);
+        where.key.id devolve `por_id[id]`; where.key.remoteJid filtra `recentes`."""
+        por_id = por_id or {}
+
+        def falso(method, path, body=None, timeout=15):
+            self.chamadas.append((path, body))
+            if path.startswith("/instance/connectionState"):
+                return {"instance": {"state": "open"}}
+            if path.startswith("/message/sendText"):
+                return envio(body) if envio else {"key": {"id": f"K{len(self.chamadas)}"}, "status": "PENDING"}
+            w = (body or {}).get("where")
+            if w is None:
+                return {"messages": {"records": list(recentes)}}
+            k = w["key"]
+            if "id" in k:
+                return {"messages": {"records": [por_id[k["id"]]] if k["id"] in por_id else []}}
+            return {"messages": {"records": [r for r in recentes if r["key"]["remoteJid"] == k["remoteJid"]]}}
+        srv.evolution_request = falso
+
+
+def rec(id_, from_me, jid, ts, txt, alt=None, upd=()):
+    """Registro de mensagem no formato da Evolution v2.3.8."""
+    k = {"id": id_, "fromMe": from_me, "remoteJid": jid}
+    if alt:
+        k.update(remoteJidAlt=alt, addressingMode="lid")
+    return {"key": k, "messageTimestamp": int(ts), "messageType": "conversation",
+            "message": {"conversation": txt}, "MessageUpdate": [{"status": s} for s in upd]}
+
+
+def lead(lid, status="novo", whatsapp="5548991112222", historico=None):
+    return {"id": lid, "nome": f"Lead {lid}", "status": status, "whatsapp": whatsapp,
+            "historico": historico or [], "obs": "", "buscas": []}
+
+
+class Mensagens(Base):
+    def setUp(self):
+        super().setUp()
+        self.t0 = time.time() - 300
+        srv.leads["L1"] = lead("L1", "contatado")
+        srv.mensagens["MSG1"] = {"id": "MSG1", "lead_id": "L1", "texto": "Oi!", "enviado_em": self.t0,
+                                 "status": "SERVER_ACK", "status_em": self.t0, "chat_jid": None,
+                                 "respostas": [], "verificado_em": 0}
+        # o envio fica com o JID do telefone (sem nono dígito); a resposta chega com @lid
+        self.enviado = rec("MSG1", True, "554891112222@s.whatsapp.net", self.t0, "Oi!", upd=("SERVER_ACK", "DELIVERY_ACK"))
+        self.recentes = [
+            rec("R1", False, "222222222222222@lid", self.t0 + 60, "Não tenho interesse, obrigado", alt="554891112222@s.whatsapp.net"),
+            rec("OUTRO", False, "333333333333333@lid", self.t0 + 50, "conversa pessoal", alt="554899990000@s.whatsapp.net"),
+            rec("VELHA", False, "222222222222222@lid", self.t0 - 86400, "antiga", alt="554891112222@s.whatsapp.net"),
+            self.enviado,
+        ]
+        self.evolution(self.recentes, {"MSG1": self.enviado})
+
+    def test_resposta_com_lid_e_remote_jid_alt(self):
+        srv.ciclo_mensagens(forcar=True)
+        m = srv.mensagens["MSG1"]
+        self.assertEqual(m["chat_jid"], "554891112222@s.whatsapp.net")
+        self.assertEqual(m["chat_lid"], "222222222222222@lid")
+        self.assertEqual(m["status"], "DELIVERY_ACK")
+        self.assertEqual([r["id"] for r in m["respostas"]], ["R1"])   # nem a antiga nem a de outra conversa
+        self.assertTrue(m.get("optout"))
+        self.assertEqual(srv.leads["L1"]["status"], "respondeu")
+        self.assertEqual(srv.lista_mensagens()[0]["rotulo"], "respondida")
+
+    def test_segundo_ciclo_nao_duplica(self):
+        srv.ciclo_mensagens(forcar=True)
+        n_hist = len(srv.leads["L1"]["historico"])
+        srv.ciclo_mensagens(forcar=True)
+        self.assertEqual(len(srv.mensagens["MSG1"]["respostas"]), 1)
+        self.assertEqual(len(srv.leads["L1"]["historico"]), n_hist)
+
+    def test_status_nao_regride(self):
+        srv.mensagens["MSG1"]["status"] = "READ"
+        srv.ciclo_mensagens(forcar=True)
+        self.assertEqual(srv.mensagens["MSG1"]["status"], "READ")
+
+    def test_nao_consulta_sem_necessidade(self):
+        srv.ciclo_mensagens(forcar=True)
+        n = len(self.chamadas)
+        srv.ciclo_mensagens()                       # verificado agora há pouco
+        self.assertEqual(len(self.chamadas), n)
+        srv.mensagens.clear()
+        srv.ciclo_mensagens(forcar=True)            # nada a acompanhar
+        self.assertEqual(len(self.chamadas), n)
+
+    def test_falha_de_rede_nao_derruba(self):
+        def quebra(method, path, body=None, timeout=15):
+            if path.startswith("/instance/connectionState"):
+                return {"instance": {"state": "open"}}
+            if body and body.get("where") is not None:
+                raise srv.EvolutionTimeout("Evolution API não respondeu a tempo.")
+            return {"messages": {"records": []}}
+        srv.evolution_request = quebra
+        srv.ciclo_mensagens(forcar=True)
+        self.assertIn("erro_consulta", srv.mensagens["MSG1"])
+
+    def test_importa_envio_anterior_a_aba(self):
+        srv.leads["L2"] = lead("L2", "contatado", "5548993334444",
+                               [{"t": self.t0 - 100, "tipo": "whatsapp", "txt": "Enviado pela Evolution API"}])
+        srv.leads["L3"] = lead("L3", "contatado", "5548995556666",   # wa.me manual: fica fora
+                               [{"t": self.t0, "tipo": "whatsapp", "txt": "Modelo: Primeiro contato"}])
+        self.recentes.insert(0, rec("R2", False, "111111111111111@lid", self.t0 + 120, "Tenho interesse",
+                                    alt="554893334444@s.whatsapp.net"))
+        srv.ciclo_mensagens(forcar=True)
+        imp = [m for m in srv.mensagens.values() if m["lead_id"] == "L2"]
+        self.assertEqual(len(imp), 1)
+        self.assertEqual(imp[0]["id"], "antigo-L2")
+        self.assertEqual([r["id"] for r in imp[0]["respostas"]], ["R2"])
+        self.assertEqual(srv.leads["L2"]["status"], "respondeu")
+        self.assertFalse(any(m["lead_id"] == "L3" for m in srv.mensagens.values()))
+
+    def test_mesmo_tel_e_optout(self):
+        self.assertTrue(srv.mesmo_tel("5548991112222", "554891112222@s.whatsapp.net"))
+        self.assertFalse(srv.mesmo_tel("5548991112222", "5511991112222"))
+        self.assertFalse(srv.mesmo_tel("123@lid", "123@lid"))
+        for txt, esperado in [("pare de me mandar mensagem", True), ("Não, obrigado", True), ("me remove da lista", True),
+                              ("Quero saber o preço", False), ("Para quando seria?", False), ("ok, pode mandar", False)]:
+            self.assertEqual(srv.eh_optout(txt), esperado, txt)
+
+
+class ServidorHTTP(Base):
+    """Sobe o handler real do painel numa porta temporária, com a Evolution simulada."""
+
+    def setUp(self):
+        super().setUp()
+        for i in "ABCDE":
+            srv.leads[i] = lead(i)
+        self.modo = "ok"
+
+        def envio(body):
+            if self.modo == "timeout":
+                raise srv.EvolutionTimeout("Evolution API não respondeu a tempo.")
+            return {"key": {"id": f"K{len(self.chamadas)}"}, "status": "PENDING"}
+        self.evolution(envio=envio)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.H)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        self.httpd.shutdown(); self.httpd.server_close()
+        super().tearDown()
+
+    def req(self, metodo, path, corpo=None):
+        r = urllib.request.Request(self.base + path, json.dumps(corpo).encode() if corpo is not None else None,
+                                   {"Content-Type": "application/json"}, method=metodo)
+        try:
+            with urllib.request.urlopen(r) as f:
+                return f.status, json.loads(f.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def envia(self, lid):
+        return self.req("POST", "/api/whatsapp/enviar", {"lead_id": lid, "texto": "Oi", "confirmado": True})
+
+    def passa_tempo(self, seg):
+        for m in srv.mensagens.values():
+            m["enviado_em"] -= seg
+
+
+class LimiteDiario(ServidorHTTP):
+    """Limite, intervalo e envio incerto pela API HTTP real do painel."""
+
+    def test_padrao_e_tetos(self):
+        c, e = self.req("GET", "/api/envio")
+        self.assertEqual((c, e["limite"], e["intervalo"], e["enviados_hoje"]), (200, 30, 30, 0))
+        _, e = self.req("PUT", "/api/envio", {"limite": 999, "intervalo": 0})
+        self.assertEqual((e["limite"], e["intervalo"]), (srv.LIMITE_MAX, srv.INTERVALO_MIN))
+        c, _ = self.req("PUT", "/api/envio", {"limite": "x", "intervalo": 1})
+        self.assertEqual(c, 400)
+
+    def test_intervalo_e_limite(self):
+        self.req("PUT", "/api/envio", {"limite": 2, "intervalo": 15})
+        c, r = self.envia("A")
+        self.assertEqual(c, 200); self.assertEqual(r["envio"]["enviados_hoje"], 1)
+        c, r = self.envia("B")
+        self.assertEqual(c, 429); self.assertIn("Aguarde", r["erro"])
+        self.passa_tempo(20)
+        self.assertEqual(self.envia("B")[0], 200)
+        self.passa_tempo(20)
+        c, r = self.envia("C")
+        self.assertEqual(c, 429); self.assertIn("Limite de 2", r["erro"])
+
+    def test_um_envio_por_vez(self):
+        srv.whatsapp_envios_ativos.add("Z")
+        c, r = self.envia("A")
+        self.assertEqual(c, 409); self.assertIn("em andamento", r["erro"])
+
+    def test_envio_incerto(self):
+        self.modo = "timeout"
+        c, r = self.envia("C")
+        self.assertEqual(c, 504); self.assertTrue(r.get("incerto"))
+        _, e = self.req("GET", "/api/envio")
+        self.assertEqual(e["enviados_hoje"], 1)                   # conta no limite
+        self.modo = "ok"; self.passa_tempo(20)
+        c, r = self.envia("C")
+        self.assertEqual(c, 409); self.assertIn("incerto", r["erro"])   # lead bloqueado
+        inc = [m for m in self.req("GET", "/api/mensagens")[1] if m["rotulo"] == "incerta"]
+        self.assertEqual(len(inc), 1)
+        c, r = self.req("POST", f"/api/mensagens/{inc[0]['id']}/resolver", {"saiu": False})
+        self.assertEqual((c, r["envio"]["enviados_hoje"]), (200, 0))
+        self.assertEqual(self.envia("C")[0], 200)                 # liberado
+
+    def test_incerto_que_saiu(self):
+        self.modo = "timeout"; self.envia("D"); self.modo = "ok"
+        inc = [m for m in self.req("GET", "/api/mensagens")[1] if m["rotulo"] == "incerta"][0]
+        c, _ = self.req("POST", f"/api/mensagens/{inc['id']}/resolver", {"saiu": True})
+        self.assertEqual(c, 200)
+        self.assertEqual(srv.leads["D"]["status"], "contatado")
+        self.assertEqual(self.req("POST", f"/api/mensagens/{inc['id']}/resolver", {"saiu": True})[0], 404)
+        self.assertEqual(self.req("POST", "/api/mensagens/K1/resolver", {"saiu": False})[0], 404)
+
+
+class LeadManual(ServidorHTTP):
+    """POST /api/leads: cadastro manual."""
+
+    def test_cria_lead_novo_elegivel_para_fila(self):
+        c, l = self.req("POST", "/api/leads", {"nome": "Teste", "whatsapp": "(48) 99777-1234", "cidade": "Floripa", "uf": "sc"})
+        self.assertEqual(c, 201)
+        self.assertEqual((l["status"], l["whatsapp"], l["tel_tipo"], l["uf"]), ("novo", "5548997771234", "celular", "SC"))
+        self.assertTrue(l["id"].startswith("manual-"))
+        self.assertEqual(self.envia(l["id"])[0], 200)             # a fila consegue enviar para ele
+
+    def test_valida_nome_e_numero(self):
+        self.assertEqual(self.req("POST", "/api/leads", {"nome": "", "whatsapp": "48997771234"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/leads", {"nome": "X", "whatsapp": "123"})[0], 400)
+
+    def test_numero_repetido_com_ou_sem_nono_digito(self):
+        srv.leads["A"]["whatsapp"] = "5548991112222"
+        c, r = self.req("POST", "/api/leads", {"nome": "Dup", "whatsapp": "+55 48 9111-2222"})
+        self.assertEqual((c, r["lead_id"]), (409, "A"))
+
+
+class EdicaoLead(ServidorHTTP):
+    """PATCH /api/leads/{id} com "dados": edição manual."""
+
+    def edita(self, lid, dados):
+        return self.req("PATCH", f"/api/leads/{lid}", {"dados": dados})
+
+    def test_edita_e_registra_no_historico(self):
+        c, l = self.edita("A", {"cidade": "Teste", "bairro": "Centro", "uf": "pr"})
+        self.assertEqual(c, 200)
+        self.assertEqual((l["cidade"], l["bairro"], l["uf"]), ("Teste", "Centro", "PR"))
+        self.assertEqual(l["editados"], ["bairro", "cidade", "uf"])
+        self.assertIn("Dados editados: bairro, cidade, UF", l["historico"][-1]["txt"])
+
+    def test_sem_mudanca_nao_registra(self):
+        n = len(srv.leads["A"]["historico"])
+        self.assertEqual(self.edita("A", {"nome": "Lead A"})[0], 200)
+        self.assertEqual(len(srv.leads["A"]["historico"]), n)
+
+    def test_validacoes(self):
+        self.assertEqual(self.edita("A", {"nome": "  "})[0], 400)
+        self.assertEqual(self.edita("A", {"whatsapp": "123"})[0], 400)
+        srv.leads["B"]["whatsapp"] = "5548993334444"
+        c, r = self.edita("A", {"whatsapp": "(48) 9333-4444"})           # já é do B, sem nono dígito
+        self.assertEqual((c, r["lead_id"]), (409, "B"))
+
+    def test_troca_e_apaga_whatsapp(self):
+        c, l = self.edita("A", {"whatsapp": "(41) 99888-7777"})
+        self.assertEqual((c, l["whatsapp"], l["whatsapp_origem"]), (200, "5541998887777", "manual"))
+        c, l = self.edita("A", {"whatsapp": ""})
+        self.assertEqual((c, l["whatsapp"], l["whatsapp_origem"]), (200, "", ""))
+
+    def test_busca_nova_nao_desfaz_edicao(self):
+        self.edita("A", {"cidade": "Teste", "whatsapp": "(41) 99888-7777"})
+        srv.mesclar_leads({"id": "b9", "parametros": {"nichos": ["x"]}},
+                          [{"id": "A", "nome": "Lead A", "cidade": "Curitiba", "bairro": "Batel",
+                            "whatsapp": "5541911112222", "whatsapp_origem": "telefone"}])
+        l = srv.leads["A"]
+        self.assertEqual((l["cidade"], l["whatsapp"], l["whatsapp_origem"]), ("Teste", "5541998887777", "manual"))
+        self.assertEqual(l["bairro"], "Batel")                            # campo não editado segue a busca
+
+
+class Bloqueio(ServidorHTTP):
+    """Lista de bloqueio por telefone (quem pediu para não receber mensagens)."""
+
+    def setUp(self):
+        super().setUp()
+        srv.leads["A"]["whatsapp"] = "5548991112222"
+        srv.leads["B"]["whatsapp"] = "554891112222"            # mesmo número, sem o nono dígito
+        srv.leads["C"].update(whatsapp="5548991112222", status="fechado")   # cliente: status não muda
+        srv.leads["D"]["whatsapp"] = "5548993334444"
+        srv.leads["E"]["whatsapp"] = "5548995556666"
+
+    def bloqueia_a(self):
+        return self.req("POST", "/api/bloqueados", {"lead_id": "A", "motivo": "Pediu para parar"})
+
+    def test_bloqueia_todos_os_leads_do_numero(self):
+        c, r = self.bloqueia_a()
+        self.assertEqual(c, 200)
+        self.assertEqual(r["bloqueio"]["chave"], "554891112222")
+        self.assertEqual([srv.leads[i]["status"] for i in "ABC"], ["descartado", "descartado", "fechado"])
+        self.assertIn("Pediu para parar", srv.leads["A"]["obs"])
+        pub = {l["id"]: l["bloqueado"] for l in self.req("GET", "/api/leads")[1]}
+        self.assertTrue(pub["A"] and pub["B"] and pub["C"] and not pub["D"])
+        self.assertTrue(self.req("GET", "/api/leads/A")[1]["bloqueado"])
+
+    def test_bloqueado_nunca_recebe(self):
+        self.bloqueia_a()
+        srv.leads["A"]["status"] = "novo"                     # mesmo que alguém volte o status
+        c, r = self.envia("A")
+        self.assertEqual(c, 403); self.assertIn("bloqueado", r["erro"])
+
+    def test_nao_volta_por_cadastro_edicao_ou_busca(self):
+        self.bloqueia_a()
+        self.assertEqual(self.req("POST", "/api/leads", {"nome": "X", "whatsapp": "(48) 9111-2222"})[0], 409)
+        self.assertEqual(self.req("PATCH", "/api/leads/D", {"dados": {"whatsapp": "48991112222"}})[0], 409)
+        srv.mesclar_leads({"id": "b9", "parametros": {"nichos": ["x"]}},
+                          [{"id": "NOVO", "nome": "Outro cadastro", "whatsapp": "5548991112222"}])
+        self.assertEqual(srv.leads["NOVO"]["status"], "descartado")
+
+    def test_desbloquear(self):
+        self.bloqueia_a()
+        _, lista = self.req("GET", "/api/bloqueados")
+        self.assertEqual(len(lista), 1)
+        self.assertEqual(self.req("DELETE", "/api/bloqueados/554891112222")[0], 200)
+        self.assertFalse(self.req("GET", "/api/leads/A")[1]["bloqueado"])
+        self.assertEqual(srv.leads["A"]["status"], "descartado")   # status não volta sozinho
+        self.assertEqual(self.req("DELETE", "/api/bloqueados/554891112222")[0], 404)
+
+    def test_telefone_invalido(self):
+        self.assertEqual(self.req("POST", "/api/bloqueados", {"telefone": "123"})[0], 400)
+
+    def test_migra_descartes_antigos(self):
+        srv.leads["D"].update(status="descartado", whatsapp="5541997770000",
+                              obs="Pediu para não receber mensagens (WhatsApp, 02/12/2026): “pare”")
+        srv.migrar_bloqueios()
+        self.assertTrue(srv.lead_bloqueado(srv.leads["D"]))
+        self.assertFalse(srv.lead_bloqueado(srv.leads["E"]))
+
+
+class FiltroSemSite(Base):
+    def setUp(self):
+        super().setUp()
+        self._orig.update(localizar=srv.localizar, rodar_job=srv.rodar_job, enriquecer=srv.enriquecer)
+        srv.localizar = lambda *a: (-27.6, -48.5, None)
+        srv.enriquecer = lambda l, redes: None
+        linhas = [{"title": "Com site", "place_id": "p1", "website": "https://padaria.com.br"},
+                  {"title": "Sem site", "place_id": "p2", "website": ""},
+                  {"title": "Só Instagram", "place_id": "p3", "website": "https://instagram.com/salao"}]
+        srv.rodar_job = lambda b, corpo, rotulo: [dict(r) for r in linhas]
+
+    def busca(self, sem_site):
+        b = {"id": "b1", "parametros": {"nichos": ["padaria"], "cidade": "Florianópolis", "uf": "SC", "bairro": "",
+                                        "tamanho": "rapida", "redes": False, "sem_site": sem_site},
+             "avisos": [], "lead_ids": []}
+        srv.buscas["b1"] = b
+        srv.executar(b)
+        return b, sorted(srv.leads[i]["nome"] for i in b["lead_ids"])
+
+    def test_sem_site_filtra_quem_tem_site_proprio(self):
+        b, nomes = self.busca(True)
+        self.assertEqual(nomes, ["Sem site", "Só Instagram"])
+        self.assertTrue(any("1 empresas com site próprio" in a for a in b["avisos"]))
+
+    def test_sem_filtro_traz_todos(self):
+        _, nomes = self.busca(False)
+        self.assertEqual(nomes, ["Com site", "Sem site", "Só Instagram"])
+
+    def tearDown(self):
+        srv.buscas.pop("b1", None)
+        super().tearDown()
+
+
+class Followup(ServidorHTTP):
+    """Follow-up único: só para quem recebeu a 1ª mensagem pela fila há 3 a 14 dias e não respondeu."""
+    DIA = 86400
+
+    def fu(self, lid):
+        return self.req("POST", "/api/whatsapp/enviar", {"lead_id": lid, "texto": "Oi de novo", "confirmado": True, "followup": True})
+
+    def msg(self, lid, dias, **kw):
+        srv.leads[lid]["status"] = "contatado"
+        mid = f"M{lid}{len(srv.mensagens)}"
+        srv.mensagens[mid] = {"id": mid, "lead_id": lid, "texto": "Oi", "enviado_em": time.time() - dias * self.DIA,
+                              "status": "DELIVERY_ACK", "status_em": 0, "chat_jid": None, "respostas": [],
+                              "verificado_em": 0} | kw
+
+    def test_fluxo_completo(self):
+        self.assertEqual(self.envia("A")[0], 200)
+        c, r = self.fu("A")
+        self.assertEqual(c, 400); self.assertIn("Ainda não passaram", r["erro"])
+        _, f = self.req("GET", "/api/followup")
+        self.assertEqual((f["prontos"], f["aguardando"]), ([], 1))
+
+        self.passa_tempo(3 * self.DIA + 60)
+        _, f = self.req("GET", "/api/followup")
+        self.assertEqual([p["lead_id"] for p in f["prontos"]], ["A"])
+        self.assertEqual(f["prontos"][0]["dias"], 3)
+        c, r = self.fu("A")
+        self.assertEqual(c, 200)
+        self.assertEqual(srv.leads["A"]["status"], "contatado")   # continua Contatado
+        self.assertEqual(srv.leads["A"]["historico"][-1]["txt"], "Follow-up enviado pela Evolution API")
+        self.assertEqual(sum(1 for m in srv.mensagens.values() if m.get("followup")), 1)
+
+        self.passa_tempo(3 * self.DIA)
+        c, r = self.fu("A")
+        self.assertEqual(c, 400); self.assertIn("já recebeu o follow-up", r["erro"])   # nunca um segundo
+        self.assertEqual(self.req("GET", "/api/followup")[1]["prontos"], [])
+
+    def test_quem_fica_de_fora(self):
+        self.msg("A", 4)                                         # pronto
+        self.msg("B", 4, respostas=[{"t": 1, "texto": "oi"}])    # respondeu
+        self.msg("C", 15)                                        # esfriou: passou da janela de 14 dias
+        self.msg("D", 4, status="ERROR")                         # a primeira deu erro
+        self.msg("E", 4, incerto=True)                           # envio incerto não resolvido
+        srv.leads["F"] = lead("F", "contatado")                  # contatado por wa.me: sem envio pela fila
+        srv.leads["G"] = lead("G", "respondeu"); self.msg("G", 4); srv.leads["G"]["status"] = "reuniao"
+        _, f = self.req("GET", "/api/followup")
+        self.assertEqual([p["lead_id"] for p in f["prontos"]], ["A"])
+        for lid, trecho in (("B", "já respondeu"), ("C", "esfriou"), ("D", "deu erro"), ("E", "incerto"),
+                            ("F", "não recebeu a primeira"), ("G", "só para leads em Contatado")):
+            c, r = self.fu(lid)
+            self.assertEqual(c, 400, lid); self.assertIn(trecho, r["erro"], lid)
+
+    def test_bloqueado_nao_recebe(self):
+        self.msg("A", 4)
+        srv.bloquear("5548991112222", "Pediu para parar", srv.leads["A"])
+        self.assertEqual(self.fu("A")[0], 403)
+        self.assertEqual(self.req("GET", "/api/followup")[1]["prontos"], [])
+
+    def test_respeita_limite_e_intervalo(self):
+        self.msg("A", 4); self.msg("B", 4)
+        self.req("PUT", "/api/envio", {"limite": 1, "intervalo": 15})
+        self.assertEqual(self.fu("A")[0], 200)
+        c, r = self.fu("B")
+        self.assertEqual(c, 429)
+
+    def test_modelos_de_followup(self):
+        srv.config["templates"] = [{"id": "apresentacao", "nome": "A", "texto": "x"},
+                                   {"id": "followup", "nome": "Retomar", "texto": "y"}]
+        srv.config.pop("followup_migrado", None)
+        srv.migrar_followup()
+        fus = [t["id"] for t in srv.config["templates"] if t.get("followup")]
+        self.assertEqual(fus, ["followup", "followup_curto"])
+        # se o usuário apagar o modelo novo, ele não volta
+        srv.config["templates"] = [t for t in srv.config["templates"] if t["id"] != "followup_curto"]
+        srv.migrar_followup()
+        self.assertNotIn("followup_curto", [t["id"] for t in srv.config["templates"]])
+        # a marca sobrevive ao salvar pela tela Modelos
+        _, c = self.req("PUT", "/api/config", {"templates": srv.config["templates"], "padrao": "apresentacao"})
+        self.assertEqual([t["followup"] for t in c["templates"]], [False, True])
+
+
+class Desempenho(ServidorHTTP):
+    """Taxa de resposta: cada resposta conta só para o último envio antes dela."""
+    DIA = 86400
+
+    def msg(self, lid, dias, texto="Oi", **kw):
+        mid = f"M{len(srv.mensagens)}"
+        srv.mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": time.time() - dias * self.DIA,
+                              "status": "DELIVERY_ACK", "status_em": 0, "chat_jid": None, "respostas": [],
+                              "verificado_em": 0} | kw
+        return srv.mensagens[mid]
+
+    def resp(self, dias, texto="Tenho interesse", rid="R1"):
+        return {"id": rid, "t": time.time() - dias * self.DIA, "texto": texto}
+
+    def test_resposta_ao_followup_nao_conta_para_a_primeira(self):
+        r = self.resp(1)
+        self.msg("A", 5, respostas=[r])                 # a Evolution grava a resposta nas duas
+        self.msg("A", 2, followup=True, respostas=[r])
+        d = srv.desempenho(30)
+        tipos = {l["nome"]: (l["enviadas"], l["respondidas"]) for l in d["por_tipo"]}
+        self.assertEqual(tipos, {"Primeiro contato": (1, 0), "Follow-up": (1, 1)})
+        self.assertEqual((d["total"]["enviadas"], d["total"]["respondidas"]), (2, 1))
+        self.assertEqual((d["leads"]["enviadas"], d["leads"]["respondidas"]), (1, 1))
+
+    def test_modelo_gravado_identificado_ou_desconhecido(self):
+        srv.leads["A"].update(nome="Pizzaria Bella", cidade="Joinville", categoria="Pizzaria")
+        tpl = next(t for t in srv.config["templates"] if t["id"] == "apresentacao")
+        self.msg("A", 1, texto=srv._preenche(tpl["texto"], srv.leads["A"]) + " Abraço!")   # antigo, quase igual
+        self.msg("B", 1, modelo="sem_site", modelo_nome="Nome antigo")                     # novo, com id
+        self.msg("C", 1, texto="Texto todo escrito à mão, sem nada de modelo nenhum")
+        self.msg("D", 1, modelo="apagado", modelo_nome="Modelo de teste")
+        nomes = {l["nome"]: l["enviadas"] for l in srv.desempenho(30)["por_modelo"]}
+        self.assertEqual(nomes, {"Primeiro contato": 1, "Para quem não tem site": 1,
+                                 "Sem modelo identificado": 1, "Modelo de teste": 1})
+
+    def test_periodo_incerto_optout_e_status(self):
+        self.msg("A", 40, respostas=[self.resp(39)])        # fora dos 30 dias
+        self.msg("B", 3, incerto=True)                      # incerto não resolvido: fora
+        self.msg("C", 3, status="SERVER_ACK")               # só enviada
+        self.msg("D", 3, status="READ")
+        self.msg("E", 3, status="SERVER_ACK", respostas=[self.resp(2, "Pare de mandar mensagem", "R9")])
+        srv.leads["E"]["categoria"] = "Dentista"
+        t = srv.desempenho(30)["total"]
+        self.assertEqual((t["enviadas"], t["entregues"], t["lidas"], t["respondidas"], t["optout"]), (3, 2, 2, 1, 1))
+        self.assertEqual(srv.desempenho(0)["total"]["enviadas"], 4)
+        cat = {l["nome"]: l["respondidas"] for l in srv.desempenho(30)["por_categoria"]}
+        self.assertEqual(cat, {"Não informado": 0, "Dentista": 1})
+
+    def test_rota_e_envio_grava_modelo(self):
+        c, r = self.req("POST", "/api/whatsapp/enviar", {"lead_id": "A", "texto": "Oi", "confirmado": True, "modelo": "sem_site"})
+        self.assertEqual(c, 200)
+        m = next(iter(srv.mensagens.values()))
+        self.assertEqual((m["modelo"], m["modelo_nome"]), ("sem_site", "Para quem não tem site"))
+        c, d = self.req("GET", "/api/desempenho?dias=7")
+        self.assertEqual((c, d["dias"], d["total"]["enviadas"], d["recentes"]), (200, 7, 1, 1))
+        self.assertEqual(self.req("GET", "/api/desempenho?dias=x")[1]["dias"], 30)
+
+
+class Backup(Base):
+    def setUp(self):
+        super().setUp()
+        self._orig_bk = {n: getattr(srv, n) for n in ("DADOS", "DIR_BACKUP", "backup_erro")}
+        srv.DADOS = os.path.join(self.tmp, "dados")
+        srv.DIR_BACKUP = os.path.join(self.tmp, "backups")
+        os.makedirs(os.path.join(srv.DADOS, "buscas"))
+        for nome, obj in (("leads.json", {"L1": {"nome": "X"}}), ("mensagens.json", {}), ("buscas/b1.json", {"id": "b1"})):
+            with open(os.path.join(srv.DADOS, nome), "w") as f:
+                json.dump(obj, f)
+        open(os.path.join(srv.DADOS, "leads.json.tmp"), "w").close()  # gravação pela metade: fica fora
+        self.dia = time.mktime((2026, 12, 4, 10, 0, 0, 0, 0, -1))
+
+    def tearDown(self):
+        for n, v in self._orig_bk.items():
+            setattr(srv, n, v)
+        super().tearDown()
+
+    def test_zip_tem_os_dados(self):
+        b = srv.fazer_backup(self.dia)
+        self.assertEqual(b["arquivo"], "dados-2026-12-04.zip")
+        with zipfile.ZipFile(os.path.join(srv.DIR_BACKUP, b["arquivo"])) as z:
+            self.assertEqual(sorted(z.namelist()), ["buscas/b1.json", "leads.json", "mensagens.json"])
+            self.assertEqual(json.loads(z.read("leads.json")), {"L1": {"nome": "X"}})
+        self.assertEqual([n for n in os.listdir(srv.DIR_BACKUP) if n.endswith(".tmp")], [])
+
+    def test_um_por_dia_e_nao_refaz(self):
+        self.assertIsNotNone(srv.backup_se_preciso(self.dia))
+        self.assertIsNone(srv.backup_se_preciso(self.dia + 3600))      # mesmo dia: não refaz
+        self.assertIsNotNone(srv.backup_se_preciso(self.dia + 86400))  # dia seguinte: faz
+        self.assertEqual([b["dia"] for b in srv.lista_backups()], ["2026-12-05", "2026-12-04"])
+
+    def test_guarda_so_os_ultimos(self):
+        for i in range(srv.BACKUP_MANTER + 3):
+            srv.fazer_backup(self.dia + i * 86400)
+        bs = srv.lista_backups()
+        self.assertEqual(len(bs), srv.BACKUP_MANTER)
+        self.assertEqual(bs[-1]["dia"], "2026-12-07")  # os 3 mais antigos saíram
+
+    def test_falha_fica_registrada(self):
+        open(srv.DIR_BACKUP, "w").close()  # um arquivo no lugar da pasta: não dá para gravar
+        self.assertIsNone(srv.backup_se_preciso(self.dia))
+        self.assertTrue(srv.estado_backup()["erro"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
