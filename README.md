@@ -4,6 +4,8 @@
 
 **Gratuito e de código aberto** (licença MIT): baixe, use e adapte à vontade. Cada pessoa roda a própria cópia no próprio computador, com os próprios leads e o próprio WhatsApp. Nada vai para servidor de terceiros.
 
+**Primeira vez?** O [Manual do ARAGON](docs/MANUAL.md) explica a instalação, a rotina do dia e o uso com um agente, passo a passo.
+
 ## O que inclui
 
 - **Coletor Google Maps:** executa o motor de código aberto `gosom/google-maps-scraper` em Docker.

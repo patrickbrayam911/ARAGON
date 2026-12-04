@@ -162,6 +162,8 @@ class ServidorHTTP(Base):
         def envio(body):
             if self.modo == "timeout":
                 raise srv.EvolutionTimeout("Evolution API não respondeu a tempo.")
+            if self.modo == "sem_whatsapp":
+                raise RuntimeError(srv.MSG_SEM_WHATSAPP)
             return {"key": {"id": f"K{len(self.chamadas)}"}, "status": "PENDING"}
         self.evolution(envio=envio)
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.H)
@@ -612,6 +614,20 @@ class Rascunhos(ServidorHTTP):
         c, _ = self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})
         self.assertEqual(c, 400)
         self.assertEqual(srv.mensagens, {})
+
+    def test_numero_sem_whatsapp(self):
+        corpo = '{"status":400,"error":"Bad Request","response":{"message":[{"exists":false,"jid":"5548999990000@s.whatsapp.net","number":"5548999990000"}]}}'
+        self.assertEqual(srv.erro_evolution(400, corpo), srv.MSG_SEM_WHATSAPP)
+        self.assertEqual(srv.erro_evolution(500, "x"), "Evolution API retornou erro HTTP 500.")
+        _, r = self.cria({"lead_id": "A", "texto": "Oi"})
+        rid = r["criados"][0]["id"]
+        self.modo = "sem_whatsapp"
+        c, resp = self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True})
+        self.assertEqual(c, 502); self.assertIn("não tem WhatsApp", resp["erro"])
+        self.assertEqual(srv.mensagens, {})                                  # nada registrado
+        self.assertEqual(self.req("GET", "/api/envio")[1]["enviados_hoje"], 0)   # não conta no limite
+        self.assertEqual(srv.leads["A"]["status"], "novo")
+        self.assertEqual((srv.rascunhos[rid]["estado"], srv.rascunhos[rid]["erro"]), ("pendente", srv.MSG_SEM_WHATSAPP))
 
     def test_envio_incerto(self):
         _, r = self.cria({"lead_id": "A", "texto": "Oi"})

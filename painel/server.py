@@ -670,6 +670,18 @@ class EvolutionTimeout(RuntimeError):
     """A requisição saiu, mas a resposta não chegou a tempo: o resultado é desconhecido."""
 
 
+MSG_SEM_WHATSAPP = ("Este número não tem WhatsApp. Nada foi enviado nem registrado. "
+                    "Descarte o rascunho (ou pule o lead) e, se quiser, ligue ou mande e-mail.")
+
+
+def erro_evolution(codigo, corpo):
+    """Texto do erro da Evolution para quem está usando. Número sem WhatsApp vem como HTTP 400
+    com "exists": false no corpo (v2.3.8)."""
+    if codigo == 400 and re.search(r'"exists"\s*:\s*false', corpo or ""):
+        return MSG_SEM_WHATSAPP
+    return f"Evolution API retornou erro HTTP {codigo}."
+
+
 def evolution_request(method, path, body=None, timeout=15):
     base = os.environ.get("EVOLUTION_API_URL", "http://127.0.0.1:8081").rstrip("/")
     key = os.environ.get("EVOLUTION_API_KEY", "")
@@ -682,7 +694,11 @@ def evolution_request(method, path, body=None, timeout=15):
         with urllib.request.urlopen(req, timeout=timeout) as response:
             return json.loads(response.read() or b"{}")
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"Evolution API retornou erro HTTP {e.code}.") from None
+        try:
+            corpo = e.read().decode("utf-8", "replace")
+        except Exception:
+            corpo = ""
+        raise RuntimeError(erro_evolution(e.code, corpo)) from None
     except TimeoutError:
         raise EvolutionTimeout("Evolution API não respondeu a tempo.") from None
     except urllib.error.URLError as e:
