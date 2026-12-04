@@ -62,7 +62,7 @@ Faça isto uma vez, com calma. São 10 minutos que evitam o número ser banido.
 2. **Revise os modelos** em **Ajustes → Modelos**:
    - Tenha pelo menos 2 ou 3 modelos de primeiro contato, para os textos não saírem todos iguais.
    - Toda mensagem precisa de uma **saída fácil**, por exemplo: "se não fizer sentido, é só me avisar que eu não mando mais".
-   - Os modelos com a chave **Usar no follow-up** ligada são usados na segunda mensagem para quem não respondeu. O modelo "Retomar conversa" que vem pronto termina com "Conseguiu dar uma olhada?", o que soa estranho para quem nunca respondeu: reescreva antes de usar.
+   - Os modelos com a chave **Usar no follow-up** ligada são usados na segunda mensagem para quem não respondeu. Vêm dois prontos: "Retomar conversa", que também serve para retomar uma negociação que esfriou (escolha esse modelo no botão WhatsApp da ficha do lead), e "Follow-up com saída fácil".
    - Use as variáveis `{nome}`, `{cidade}`, `{bairro}` e `{categoria}`. Elas são trocadas pelos dados de cada empresa.
 3. **Ajuste o ritmo** na fila (http://localhost:8090/fila → Ajustes da fila): limite de **15 por dia** e intervalo de **60 a 120 segundos** na primeira semana.
 

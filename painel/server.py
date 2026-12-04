@@ -74,7 +74,8 @@ CONFIG_PADRAO = {"templates": [
      "texto": "Oi! Vi a {nome} no Google com ótimas avaliações, mas não encontrei um site de vocês. "
               "Trabalho justamente ajudando {categoria} de {cidade} a aparecer melhor na internet. Posso te mostrar um exemplo?"},
     {"id": "followup", "nome": "Retomar conversa", "followup": True,
-     "texto": "Oi, tudo certo? Passando aqui para retomar nossa conversa sobre a {nome}. Conseguiu dar uma olhada?"},
+     "texto": "Oi, tudo bem? Passando para retomar nosso contato sobre a {nome}. Se ainda fizer sentido, sigo daqui "
+              "com você e tiro qualquer dúvida. Se não for o momento, sem problema: é só me avisar que eu não insisto."},
     {"id": "followup_curto", "nome": "Follow-up com saída fácil", "followup": True,
      "texto": "Oi, tudo bem? Te mandei uma mensagem há alguns dias sobre a {nome} aparecer melhor na internet. "
                       "Se tiver interesse, te mostro um exemplo rápido. Se não for o momento, sem problema: é só avisar que eu não insisto."},
