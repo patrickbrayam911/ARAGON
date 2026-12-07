@@ -810,6 +810,9 @@ class Conversa(ServidorHTTP):
         self.assertEqual(srv.leads["A"]["historico"][-1]["txt"], "Resposta enviada pela Evolution API")
         self.assertEqual(self.req("GET", "/api/desempenho")[1]["total"]["enviadas"], 0)   # não é prospecção
         self.assertEqual(self.req("GET", "/api/candidatos?tipo=resposta", navegador=False)[0], 400)
+        srv.leads["C"]["status"] = "fechado"   # cliente também recebe resposta
+        self.assertEqual(srv.pode_rascunho(srv.leads["C"], "resposta"), None)
+        self.assertIn("só para leads em Novo", srv.pode_rascunho(srv.leads["C"], "primeiro"))
 
     def test_vincular_conversa_sem_numero(self):
         t = time.time()

@@ -1321,7 +1321,7 @@ RASC_MAX_PENDENTES = 200
 RASC_GUARDAR = 30 * 86400      # rascunhos já resolvidos somem depois de 30 dias
 TIPOS_RASC = ("primeiro", "followup", "resposta")   # resposta: continuar uma conversa já aberta
 TIPOS_GERAR = ("primeiro", "followup")               # candidatos e geração por modelo
-STATUS_CONVERSA = ("novo", "contatado", "respondeu", "reuniao")   # quem pode receber uma resposta
+STATUS_CONVERSA = ("novo", "contatado", "respondeu", "reuniao", "fechado")   # quem pode receber uma resposta (cliente incluso)
 
 
 def score_lead(l):
@@ -1346,7 +1346,7 @@ def pode_rascunho(l, tipo):
         return followup_bloqueio(l)
     if tipo == "resposta":
         if l.get("status") not in STATUS_CONVERSA or l.get("fechado"):
-            return "Resposta só para leads em Novo, Contatado, Respondeu ou Reunião."
+            return "Resposta só para leads em Novo, Contatado, Respondeu, Reunião ou Fechado (cliente)."
         if not 10 <= len(re.sub(r"\D", "", str(l.get("whatsapp") or ""))) <= 15:
             return "Lead sem WhatsApp."
         return None

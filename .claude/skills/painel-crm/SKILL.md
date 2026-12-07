@@ -117,7 +117,7 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 1. Ache o lead (`GET /api/leads`, pelo nome) ou, se for novo, cadastre com `POST /api/leads` (só com o que o usuário informar).
 2. Leia a conversa: `GET /api/leads/{id}/conversa`. Se vier vazia, o WhatsApp pode ter guardado a conversa sem o telefone: procure em `GET /api/conversas/sem-numero` pela prévia, mostre ao usuário a que parece ser (data e um trecho curto) e só vincule (`POST /api/leads/{id}/conversa`) depois que ele confirmar. Na dúvida, peça para ele escolher na ficha do lead (**Ver conversa → Escolher a conversa**). Nunca invente o que foi dito.
 3. Escreva a resposta à última mensagem dele: curta, no tom da conversa, respondendo o que foi perguntado. Não invente preço, prazo ou portfólio: se precisar de um dado que não está na conversa nem no lead, pergunte ao usuário antes.
-4. Crie o rascunho com `tipo: "resposta"` (aceito para leads em Novo, Contatado, Respondeu ou Reunião) e um `motivo` curto, por exemplo "Perguntou o preço".
+4. Crie o rascunho com `tipo: "resposta"` (aceito para leads em Novo, Contatado, Respondeu, Reunião ou Fechado, que são os clientes) e um `motivo` curto, por exemplo "Perguntou o preço".
 5. Diga ao usuário que a resposta está em Aprovar envios, no filtro **Resposta**, com a conversa visível acima do texto. Enviar a resposta não muda o status do funil; isso continua sendo decisão do usuário.
 
 ### 4. Começo do dia ("como está hoje?", "o que eu faço agora?")
