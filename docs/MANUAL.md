@@ -114,6 +114,18 @@ Acima do rascunho, os filtros **Todos**, **Primeiro contato**, **Follow-up** e *
 
 O que **nunca** acontece sozinho: enviar mensagem, mudar status por causa de uma resposta, fechar negócio e desbloquear um número.
 
+### Clientes e pagamentos
+
+Quando fechar um negócio, abra o lead, mude a etapa para **Fechado** e, em **Projetos e pagamentos**, clique em **Novo projeto**: o que foi vendido, valor, número de parcelas, primeiro vencimento e (se já entregou) a data de entrega. As parcelas são mensais.
+
+A tela **Clientes** mostra o que você recebeu no mês, o que falta receber e o que está atrasado. Em cada parcela:
+- **Recebido:** registra o pagamento (com a data em que caiu).
+- **Desfazer:** se marcou por engano.
+- **Reparcelar:** divide o que falta pagar em novas parcelas (as pagas ficam como estão). Útil quando o cliente pede para parcelar.
+- **Lembrete:** prepara uma mensagem educada sobre a parcela em aberto e leva para **Aprovar envios → Resposta**. Você revisa (ajuste o jeito de falar com cada cliente) e aprova; nada sai sozinho.
+
+Pagamento atrasado também aparece no cartão **Hoje**, em "O que fazer agora".
+
 ## 5. Usando com um agente (Claude Code)
 
 Se você usa o [Claude Code](https://claude.com/claude-code) na pasta do ARAGON, ele já sabe operar o painel (ele lê o `CLAUDE.md` e a skill `painel-crm` do projeto). Fale com ele normalmente:
@@ -151,6 +163,7 @@ O agente **prepara**, você **aprova**. Ele não consegue enviar mensagem: o pai
 | Tela | Para quê |
 |---|---|
 | **Início** | Resumo do dia (cartão Hoje), números da base, funil e atividade recente. |
+| **Clientes** | O que você vendeu, recebeu e tem a receber; registrar pagamento, reparcelar e preparar lembrete. |
 | **Nova busca** | Buscar empresas no Google Maps, agora ou toda semana. |
 | **Buscas** | Histórico das buscas e buscas agendadas. |
 | **Leads** | A base inteira, com filtros. Clique num lead para abrir a ficha (dados, histórico, anotações, botão WhatsApp, editar, bloquear). |

@@ -869,6 +869,67 @@ class Conversa(ServidorHTTP):
         self.assertNotIn("chat_lid", srv.leads["B"])
 
 
+class Clientes(ServidorHTTP):
+    """Projetos vendidos, parcelas, pagamentos e lembrete (que é só um rascunho)."""
+
+    def test_valores_e_datas(self):
+        self.assertEqual([srv._centavos(v) for v in (700, "700,00", "R$ 1.234,56", 12.5, "abc", 0, True)],
+                         [70000, 70000, 123456, 1250, None, None, None])
+        self.assertEqual(srv.fmt_reais(123456), "R$ 1.234,56")
+        self.assertEqual(srv._mais_meses("2026-01-31", 1), "2026-02-28")
+        self.assertEqual(srv._mais_meses("2026-11-30", 2), "2027-01-30")
+        self.assertEqual(srv._data("30/11/2026", "x"), ("2026-11-30", None))
+        self.assertEqual([p["valor"] for p in srv._parcelas(100000, 3, "2026-12-10")], [33333, 33333, 33334])
+
+    def test_projeto_parcelas_e_pagamento(self):
+        srv.leads["A"]["status"] = "fechado"
+        c, pr = self.req("POST", "/api/leads/A/projetos", {"descricao": "Site", "valor": "700,00", "parcelas": 1,
+                                                           "primeiro_vencimento": "2020-11-30", "entregue_em": "23/11/2020"},
+                         navegador=False)
+        self.assertEqual((c, pr["total"], pr["atrasado"], pr["entregue_em"]), (201, 70000, 70000, "2020-11-23"))
+        self.assertEqual(srv.leads["A"]["status"], "fechado")
+        _, r = self.req("GET", "/api/resumo", navegador=False)
+        self.assertTrue(any("Pagamento atrasado de 1 cliente: Lead A (R$ 700,00)" in x for x in r["afazer"]), r["afazer"])
+        self.assertEqual(r["atrasado"], 70000)
+        # cliente escolhe parcelar em 3x: só o que está em aberto é dividido
+        c, pr = self.req("POST", f"/api/projetos/{pr['id']}/reparcelar", {"parcelas": 3, "primeiro_vencimento": "2099-01-10"},
+                         navegador=False)
+        self.assertEqual([(p["n"], p["valor"], p["vencimento"]) for p in pr["parcelas"]],
+                         [(1, 23333, "2099-01-10"), (2, 23333, "2099-02-10"), (3, 23334, "2099-03-10")])
+        self.assertEqual(pr["atrasado"], 0)
+        c, pr = self.req("POST", f"/api/projetos/{pr['id']}/parcelas/1/pagar", {"pago_em": "2026-12-08"}, navegador=False)
+        self.assertEqual((c, pr["pago"], pr["em_aberto"]), (200, 23333, 46667))
+        c, pr = self.req("POST", f"/api/projetos/{pr['id']}/reparcelar", {"parcelas": 1, "primeiro_vencimento": "2099-05-01"},
+                         navegador=False)
+        self.assertEqual([(p["valor"], bool(p["pago_em"])) for p in pr["parcelas"]], [(23333, True), (46667, False)])
+        _, cl = self.req("GET", "/api/clientes", navegador=False)
+        self.assertEqual((cl["totais"]["recebido"], cl["totais"]["a_receber"], cl["totais"]["clientes"]), (23333, 46667, 1))
+        self.req("POST", f"/api/projetos/{pr['id']}/parcelas/1/desfazer", {}, navegador=False)
+        self.assertEqual(self.req("GET", "/api/clientes", navegador=False)[1]["totais"]["recebido"], 0)
+        self.assertIn("Projeto: Site, R$ 700,00", " ".join(e["txt"] for e in srv.leads["A"]["historico"]))
+        self.assertEqual(self.req("DELETE", f"/api/projetos/{pr['id']}", navegador=False)[0], 200)
+        self.assertEqual(self.req("GET", "/api/clientes", navegador=False)[1]["clientes"], [])
+
+    def test_validacoes(self):
+        base = {"descricao": "Site", "valor": 700, "parcelas": 1, "primeiro_vencimento": "2099-01-01"}
+        for mudanca, erro in (({"valor": "x"}, "Valor"), ({"parcelas": 0}, "Parcelas"), ({"parcelas": 25}, "Parcelas"),
+                              ({"primeiro_vencimento": "31/02/2026"}, "Data"), ({"descricao": ""}, "descrição")):
+            c, r = self.req("POST", "/api/leads/A/projetos", base | mudanca, navegador=False)
+            self.assertEqual(c, 400); self.assertIn(erro, r["erro"])
+        self.assertEqual(self.req("POST", "/api/leads/X/projetos", base, navegador=False)[0], 404)
+        self.assertEqual(self.req("POST", "/api/projetos/0123456789/parcelas/1/pagar", {}, navegador=False)[0], 404)
+
+    def test_lembrete_e_so_rascunho(self):
+        srv.leads["A"]["status"] = "fechado"
+        _, pr = self.req("POST", "/api/leads/A/projetos", {"descricao": "Site", "valor": 900, "parcelas": 3,
+                                                           "primeiro_vencimento": "2020-01-10"}, navegador=False)
+        c, r = self.req("POST", f"/api/projetos/{pr['id']}/lembrete", {}, navegador=False)
+        self.assertEqual((c, r["tipo"], r["estado"]), (201, "resposta", "pendente"))
+        self.assertIn("parcela 1/3 de R$ 300,00 (Site), que venceu em 10/01", r["texto"])
+        self.assertEqual(srv.mensagens, {})   # nada foi enviado
+        self.assertEqual(self.req("POST", f"/api/projetos/{pr['id']}/lembrete", {}, navegador=False)[0], 400)   # já há rascunho
+
+
 class Backup(Base):
     def setUp(self):
         super().setUp()

@@ -147,6 +147,22 @@ curl -s -X PATCH localhost:8090/api/leads/$ID -H 'Content-Type: application/json
 
 Em `obs`, o texto novo **substitui** o anterior (limite de 2000 caracteres). Leia o lead antes e acrescente em vez de apagar. Para anotações avulsas, prefira `evento` com `tipo: "nota"`, que só acumula no histórico.
 
+### 6b. Clientes e pagamentos ("fulano pagou", "quanto tenho a receber", "ela quer parcelar")
+
+| Método e rota | Para quê |
+|---|---|
+| `GET /api/clientes` | Clientes com projetos e parcelas (`situacao`: `paga`, `atrasada`, `hoje`, `a_vencer`) e `totais` (`recebido`, `recebido_mes`, `a_receber`, `atrasado`). Valores em **centavos** |
+| `POST /api/leads/{id}/projetos` | `{"descricao", "valor": "700,00", "parcelas": 1, "primeiro_vencimento": "AAAA-MM-DD", "entregue_em"?, "obs"?}` |
+| `POST /api/projetos/{id}/parcelas/{n}/pagar` | `{"pago_em"?: "AAAA-MM-DD"}` (padrão: hoje). `/desfazer` volta para em aberto |
+| `POST /api/projetos/{id}/reparcelar` | `{"parcelas", "primeiro_vencimento"}`: divide só o que está em aberto, mês a mês |
+| `POST /api/projetos/{id}/lembrete` | Cria um rascunho (tipo resposta) sobre a parcela em aberto mais antiga |
+| `PATCH /api/projetos/{id}`, `DELETE /api/projetos/{id}` | Edita `descricao`, `obs`, `entregue_em`; apaga o projeto |
+
+- **Só registre pagamento quando o usuário disser que recebeu** (valor e, se possível, a data). Nunca deduza pagamento de uma mensagem do cliente ("já fiz o Pix" não é confirmação: pergunte se caiu).
+- Projeto novo e reparcelamento só com os números que o usuário der. Criar projeto não muda o funil: `fechado` continua exigindo confirmação.
+- Lembrete é rascunho: o texto padrão é neutro; ajuste ao jeito do usuário falar com aquele cliente (apelido, sem formalidade) com `PATCH /api/rascunhos/{id}` e indique Aprovar envios → Resposta.
+- Ao falar de valores, converta centavos para reais (70000 = R$ 700,00).
+
 ### 7. Relatório do funil
 
 Use `GET /api/inicio`. Apresente em poucas linhas: total de leads, contagem por status, contatos e novos da semana, e os leads em `respondeu` ou `reuniao` que estão parados (compare `ultimo_contato` com a data de hoje). Sugira o próximo passo concreto para cada um.

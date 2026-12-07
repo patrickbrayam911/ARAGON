@@ -352,6 +352,7 @@ function confirma(chave, msg){ const t=Date.now(); if(confirma.k===chave && t-co
 
 const I = {
   home:'<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
+  cash:'<rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v5M18 9.5v5"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',
   search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   hist:'<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
@@ -410,7 +411,7 @@ function upsertLead(l){ const p = {...l, n_hist:(l.historico||[]).length}; delet
 
 // ═════════════ navegação ═════════════
 const NAV = [
-  ["sec","Visão geral"], ["inicio","Início","home"],
+  ["sec","Visão geral"], ["inicio","Início","home"], ["clientes","Clientes","cash"],
   ["sec","Prospecção"], ["nova","Nova busca","plus"], ["buscas","Buscas","hist"], ["leads","Leads","users"], ["funil","Funil de vendas","kanban"], ["aprovar","Aprovar envios","check"], ["envios","Mensagens","wa"], ["desempenho","Desempenho","trend"],
   ["sec","Ajustes"], ["mensagens","Modelos","msg"], ["config","Configurações","gear"],
 ];
@@ -846,6 +847,8 @@ function desenhaLead(){
         <dt>Cidade</dt><dd>${esc([l.cidade,l.uf].filter(Boolean).join(" - ")||"—")}${l.cep?` · CEP ${esc(l.cep)}`:""}</dd>
         <dt>Origem</dt><dd>${(l.buscas||[]).map(bid=>{ const b=S.buscas.find(x=>x.id===bid); return b?`<a href="#/buscas/${bid}">${esc(b.parametros.nichos.join(", "))}</a>`:""; }).filter(Boolean).join(", ")||esc(l.nicho||"—")}</dd>
       </dl>
+      <div class="sec-t">Projetos e pagamentos</div>
+      <div id="pjBox" class="sm"></div>
       ${l.whatsapp?`<div class="sec-t">Conversa no WhatsApp</div>
       <div id="cvBox" class="sm"><button class="btn sm" id="cvVer">${ic("msg")}Ver conversa</button></div>`:""}
       <div class="sec-t">Anotações e histórico</div>
@@ -856,6 +859,7 @@ function desenhaLead(){
   $("#drX").onclick = fechaLead;
   $("#drEdit").onclick = editaLead;
   $("#cvVer") && ($("#cvVer").onclick = () => verConversa(l));
+  desenhaProjetos(l);
   $("#bqBtn") && ($("#bqBtn").onclick = () => {
     $("#bqBox").innerHTML = `<label class="lbl" for="bqMot" style="margin-top:0">Motivo do bloqueio</label>
       <input class="in" id="bqMot" maxlength="300" value="Pediu para não receber mensagens">
@@ -881,6 +885,108 @@ function desenhaLead(){
     leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}`,{method:"PATCH",body:{status:st}}); upsertLead(leadAberto); desenhaLead(); toast(`→ ${NOME_ST[st]}`); };
   $("#bNota").onclick = async () => { const t=$("#nota").value.trim(); if(!t) return;
     leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}/evento`,{method:"POST",body:{tipo:"nota",txt:t}}); upsertLead(leadAberto); desenhaLead(); toast("Anotação salva"); };
+}
+// ═════════════ CLIENTES E PAGAMENTOS ═════════════
+// Projetos vendidos e parcelas. O lembrete de pagamento vira um rascunho em Aprovar envios: nada sai sem o seu clique.
+const fR = c => ((c||0)/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+const fDia = iso => iso ? iso.split("-").reverse().join("/") : "—";
+const hojeIso = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10); };
+const SIT = { paga:["Paga","var(--green)"], atrasada:["Atrasada","var(--err)"], hoje:["Vence hoje","var(--warn)"], a_vencer:["A vencer","var(--muted)"] };
+function htmlProjeto(pr, comAcoes=true){
+  return `<div class="pj" data-pj="${pr.id}" style="padding:12px 0;border-top:1px solid var(--line-2)">
+    <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><div><b>${esc(pr.descricao)}</b>
+      <div class="xs muted">${fR(pr.total)}${pr.parcelas.length>1?` em ${pr.parcelas.length}x`:""}${pr.entregue_em?` · entregue em ${fDia(pr.entregue_em)}`:""} · recebido ${fR(pr.pago)}${pr.em_aberto?` · falta ${fR(pr.em_aberto)}`:""}</div></div>
+      ${comAcoes&&pr.em_aberto?`<div class="row" style="gap:6px"><button class="btn sm" data-ac="lembrete">${ic("wa")}Lembrete</button><button class="btn sm" data-ac="reparcelar">Reparcelar</button></div>`:""}</div>
+    <table class="t" style="margin-top:8px"><tbody>${pr.parcelas.map(p=>`<tr style="cursor:default">
+      <td class="num" style="width:56px">${p.n}/${pr.parcelas.length}</td><td class="num">${fR(p.valor)}</td>
+      <td>${p.pago_em?`pago em ${fDia(p.pago_em)}`:`vence ${fDia(p.vencimento)}`}</td>
+      <td><span class="pill nodot" style="color:${SIT[p.situacao][1]}">${SIT[p.situacao][0]}</span></td>
+      <td style="text-align:right">${comAcoes?(p.pago_em?`<button class="btn sm ghost" data-ac="desfazer" data-n="${p.n}">Desfazer</button>`
+        :`<button class="btn sm pri" data-ac="pagar" data-n="${p.n}">${ic("check")}Recebido</button>`):""}</td></tr>`).join("")}</tbody></table>
+    <div class="pj-form"></div></div>`;
+}
+// Liga os botões de um bloco de projetos. `depois` redesenha quem chamou.
+function acoesProjetos(raiz, depois){
+  $$(".pj", raiz).forEach(el => {
+    const pid = el.dataset.pj, form = $(".pj-form", el);
+    $$("[data-ac]", el).forEach(b => b.onclick = async e => { e.stopPropagation();
+      const ac = b.dataset.ac;
+      try{
+        if(ac==="pagar"){
+          form.innerHTML = `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap"><label class="sm">Recebido em <input class="in" type="date" id="pgD" value="${hojeIso()}" style="width:auto"></label>
+            <button class="btn sm pri" id="pgOk">Confirmar recebimento</button><button class="btn sm" id="pgNao">Cancelar</button></div>`;
+          $("#pgNao", form).onclick = () => form.innerHTML = "";
+          $("#pgOk", form).onclick = async () => { try{ await api(`/api/projetos/${pid}/parcelas/${b.dataset.n}/pagar`,{method:"POST",body:{pago_em:$("#pgD", form).value}}); toast("Pagamento registrado"); depois(); }catch(err){ toast(err.message); } };
+        } else if(ac==="desfazer"){
+          await api(`/api/projetos/${pid}/parcelas/${b.dataset.n}/desfazer`,{method:"POST",body:{}}); toast("Pagamento desfeito"); depois();
+        } else if(ac==="reparcelar"){
+          form.innerHTML = `<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;align-items:end">
+            <label class="sm">O que falta em <input class="in" type="number" id="rpN" min="1" max="24" value="3" style="width:70px"> vezes</label>
+            <label class="sm">1º vencimento <input class="in" type="date" id="rpD" value="${hojeIso()}" style="width:auto"></label>
+            <button class="btn sm pri" id="rpOk">Reparcelar</button><button class="btn sm" id="rpNao">Cancelar</button></div>
+            <div class="hint">As parcelas já pagas ficam como estão; o valor em aberto é dividido nas novas, mês a mês.</div>`;
+          $("#rpNao", form).onclick = () => form.innerHTML = "";
+          $("#rpOk", form).onclick = async () => { try{ await api(`/api/projetos/${pid}/reparcelar`,{method:"POST",body:{parcelas:+$("#rpN", form).value, primeiro_vencimento:$("#rpD", form).value}}); toast("Parcelas atualizadas"); depois(); }catch(err){ toast(err.message); } };
+        } else if(ac==="lembrete"){
+          await api(`/api/projetos/${pid}/lembrete`,{method:"POST",body:{}}); await carregaRasc(); renderNav();
+          toast("Lembrete pronto em Aprovar envios → Resposta"); location.hash = "#/aprovar";
+        }
+      }catch(err){ toast(err.message); }
+    });
+  });
+}
+VIEWS.clientes = async () => {
+  crumbs([["Clientes"]]);
+  let d; try{ d = await api("/api/clientes"); }catch(err){ $("#page").innerHTML = `<div class="card"><div class="empty"><b>Não consegui carregar</b>${esc(err.message)}</div></div>`; return; }
+  if(rota().v!=="clientes") return;
+  const t = d.totais;
+  const kpi = (lab, v, sub, cor) => `<div class="card kpi"><div class="l">${lab}</div><div class="n num" style="${cor?`color:${cor}`:""}">${v}</div><div class="s">${sub}</div></div>`;
+  $("#page").innerHTML = `<div class="ph"><div><h1>Clientes</h1><p>O que você vendeu, o que já recebeu e o que falta receber.</p></div></div>
+    <div class="grid g4" style="margin-bottom:16px">
+      ${kpi("Recebido no mês", fR(t.recebido_mes), `${fR(t.recebido)} no total`)}
+      ${kpi("A receber", fR(t.a_receber), `${t.clientes} cliente${t.clientes===1?"":"s"}`)}
+      ${kpi("Atrasado", fR(t.atrasado), t.atrasado?"cobre com um lembrete educado":"nada atrasado", t.atrasado?"var(--err)":"")}
+      ${kpi("Hoje", fDia(d.hoje), "vencimentos comparados com hoje")}
+    </div>
+    ${d.clientes.length ? d.clientes.map(c=>`<div class="card fade" style="margin-bottom:12px"><div class="card-b" style="padding:16px 20px">
+      <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><div><a href="#/lead/${encodeURIComponent(c.lead.id)}" style="color:inherit"><b style="font-size:17px">${esc(c.lead.nome)}</b></a>
+        <div class="xs muted">${esc([c.lead.categoria, c.lead.cidade].filter(Boolean).join(" · "))}</div></div>
+        <div style="text-align:right"><div class="num">${fR(c.pago)} de ${fR(c.total)}</div>${c.atrasado?`<div class="xs" style="color:var(--err)">${fR(c.atrasado)} atrasado</div>`:""}</div></div>
+      ${c.projetos.map(pr=>htmlProjeto(pr)).join("")}</div></div>`).join("")
+    : `<div class="card"><div class="empty" style="padding:60px 20px"><div class="ic">${ic("cash")}</div><b>Nenhum cliente ainda</b>Quando fechar um negócio, abra o lead e use <b>Projetos e pagamentos → Novo projeto</b>.</div></div>`}`;
+  acoesProjetos($("#page"), VIEWS.clientes);
+};
+// Seção "Projetos e pagamentos" da ficha do lead.
+function desenhaProjetos(l){
+  const box = $("#pjBox"); if(!box) return;
+  const hoje = hojeIso();   // mesmos cálculos do servidor (projeto_publico), para os projetos crus do lead
+  const prs = (l.projetos || []).map(pr => { const ps = pr.parcelas.map(p => ({...p, situacao: p.pago_em ? "paga" : p.vencimento < hoje ? "atrasada" : p.vencimento === hoje ? "hoje" : "a_vencer"}));
+    const soma = f => ps.filter(f).reduce((a,p)=>a+p.valor,0);
+    return {...pr, parcelas: ps, total: soma(()=>true), pago: soma(p=>p.pago_em), em_aberto: soma(p=>!p.pago_em)}; });
+  box.innerHTML = (prs.length ? prs.map(pr=>htmlProjeto(pr)).join("") : `<div class="muted sm" style="margin-bottom:8px">Nenhum projeto registrado.</div>`)
+    + `<button class="btn sm" id="pjNovo" style="margin-top:8px">${ic("plus")}Novo projeto</button><div id="pjForm"></div>`;
+  acoesProjetos(box, () => recarregaLead(l.id));
+  $("#pjNovo").onclick = () => {
+    $("#pjForm").innerHTML = `<div style="margin-top:10px">
+      <label class="lbl" for="pjDesc" style="margin-top:0">O que foi vendido</label><input class="in" id="pjDesc" maxlength="200" placeholder="Ex.: Site institucional">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label class="sm" style="flex:1">Valor (R$)<input class="in" id="pjVal" inputmode="decimal" placeholder="700,00"></label>
+        <label class="sm" style="width:90px">Parcelas<input class="in" id="pjN" type="number" min="1" max="24" value="1"></label></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label class="sm" style="flex:1">1º vencimento<input class="in" id="pjVenc" type="date" value="${hojeIso()}"></label>
+        <label class="sm" style="flex:1">Entregue em (opcional)<input class="in" id="pjEnt" type="date"></label></div>
+      ${l.status!=="fechado"?`<div class="hint">Se o negócio foi fechado, mude a etapa do funil para <b>Fechado</b> também.</div>`:""}
+      <div class="row" style="gap:8px;margin-top:8px"><button class="btn sm pri" id="pjOk">Salvar projeto</button><button class="btn sm" id="pjNao">Cancelar</button></div></div>`;
+    $("#pjNao").onclick = () => $("#pjForm").innerHTML = "";
+    $("#pjOk").onclick = async () => {
+      try{ await api(`/api/leads/${encodeURIComponent(l.id)}/projetos`,{method:"POST",body:{descricao:$("#pjDesc").value, valor:$("#pjVal").value,
+             parcelas:+$("#pjN").value, primeiro_vencimento:$("#pjVenc").value, entregue_em:$("#pjEnt").value||null}});
+        toast("Projeto salvo"); recarregaLead(l.id); }catch(err){ toast(err.message); }
+    };
+  };
+}
+async function recarregaLead(id){
+  try{ leadAberto = await api(`/api/leads/${encodeURIComponent(id)}`); upsertLead(leadAberto); desenhaLead(); }catch(err){ toast(err.message); }
 }
 // Conversa do lead no WhatsApp conectado. Quando o WhatsApp não informa o telefone da conversa,
 // o usuário escolhe qual é numa lista com prévia (uma vez só) e ela fica vinculada ao lead.

@@ -15,7 +15,7 @@ guardando os últimos 30 dias.
 
     python3 painel/server.py
 """
-import csv, difflib, hashlib, io, json, os, re, shutil, socket, subprocess, sys, threading, time, unicodedata
+import csv, datetime, difflib, hashlib, io, json, os, re, shutil, socket, subprocess, sys, threading, time, unicodedata
 import urllib.error, urllib.parse, urllib.request, uuid, webbrowser, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1612,6 +1612,259 @@ def respostas_para_tratar():
     return sorted(out, key=lambda x: -x["t"])
 
 
+# ── Clientes e pagamentos ───────────────────────────────────────────────────────
+# Cada lead pode ter projetos (o que foi vendido), cada um com parcelas. Valores em centavos e
+# datas em AAAA-MM-DD (dia local). Fica dentro do lead, em leads.json: uma busca nova não mexe nisso.
+PARCELAS_MAX = 24
+
+
+def _hoje():
+    return time.strftime("%Y-%m-%d")
+
+
+def _data(v, campo):
+    """Devolve (AAAA-MM-DD, None) ou (None, erro). Aceita também DD/MM/AAAA."""
+    v = str(v or "").strip()
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", v)
+    if m:
+        v = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+    try:
+        return datetime.date.fromisoformat(v).isoformat(), None
+    except ValueError:
+        return None, f"Data inválida em {campo}: use AAAA-MM-DD ou DD/MM/AAAA."
+
+
+def _centavos(v):
+    """R$ em centavos: aceita 700, 700.5, "700,50", "R$ 1.234,56". None se inválido ou ≤ 0."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        c = round(v * 100)
+    else:
+        t = re.sub(r"[^\d,.]", "", str(v or ""))
+        if "," in t:
+            t = t.replace(".", "").replace(",", ".")
+        try:
+            c = round(float(t) * 100)
+        except ValueError:
+            return None
+    return c if 0 < c <= 100_000_000 else None
+
+
+def fmt_reais(c):
+    return "R$ " + f"{c / 100:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _mais_meses(data, n):
+    d = datetime.date.fromisoformat(data)
+    mes = d.month - 1 + n
+    ano, mes = d.year + mes // 12, mes % 12 + 1
+    dias = [31, 29 if ano % 4 == 0 and (ano % 100 or ano % 400 == 0) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mes - 1]
+    return datetime.date(ano, mes, min(d.day, dias)).isoformat()
+
+
+def _parcelas(total, n, primeiro):
+    """n parcelas mensais que somam `total` (a diferença de centavos vai na última)."""
+    base = total // n
+    return [{"valor": base + (total - base * n if i == n - 1 else 0), "vencimento": _mais_meses(primeiro, i),
+             "pago_em": None} for i in range(n)]
+
+
+def _numera(pr):
+    for i, p in enumerate(pr["parcelas"], 1):
+        p["n"] = i
+
+
+def _n_parcelas(v):
+    try:
+        n = 1 if v in (None, "") else int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if 1 <= n <= PARCELAS_MAX else None
+
+
+def achar_projeto(pid):
+    """(lead, projeto) ou (None, None). Chamar com o lock."""
+    for l in leads.values():
+        for pr in l.get("projetos") or []:
+            if pr["id"] == pid:
+                return l, pr
+    return None, None
+
+
+def situacao(p, hoje=None):
+    hoje = hoje or _hoje()
+    return "paga" if p.get("pago_em") else "atrasada" if p["vencimento"] < hoje else "hoje" if p["vencimento"] == hoje else "a_vencer"
+
+
+def projeto_publico(pr, hoje=None):
+    hoje = hoje or _hoje()
+    ps = [p | {"situacao": situacao(p, hoje)} for p in pr["parcelas"]]
+    abertas = [p for p in ps if not p["pago_em"]]
+    return pr | {"parcelas": ps, "total": sum(p["valor"] for p in ps),
+                 "pago": sum(p["valor"] for p in ps if p["pago_em"]),
+                 "em_aberto": sum(p["valor"] for p in abertas),
+                 "atrasado": sum(p["valor"] for p in abertas if p["situacao"] == "atrasada"),
+                 "proxima": min(abertas, key=lambda p: p["vencimento"]) if abertas else None}
+
+
+def criar_projeto(lid, d):
+    """Novo projeto vendido para o lead. Devolve (código, corpo). Não muda o status do funil."""
+    desc = str(d.get("descricao") or "").strip()[:200]
+    total = _centavos(d.get("valor"))
+    n = _n_parcelas(d.get("parcelas"))
+    primeiro, erro = _data(d.get("primeiro_vencimento"), "primeiro vencimento")
+    if not desc:
+        return 400, {"erro": "Informe o que foi vendido (descrição)."}
+    if total is None:
+        return 400, {"erro": "Valor inválido."}
+    if n is None:
+        return 400, {"erro": f"Parcelas: de 1 a {PARCELAS_MAX}."}
+    if erro:
+        return 400, {"erro": erro}
+    entregue = None
+    if d.get("entregue_em"):
+        entregue, erro = _data(d.get("entregue_em"), "entrega")
+        if erro:
+            return 400, {"erro": erro}
+    with lock:
+        l = leads.get(lid)
+        if not l:
+            return 404, {"erro": "Lead não encontrado."}
+        pr = {"id": uuid.uuid4().hex[:10], "descricao": desc, "criado_em": time.time(), "entregue_em": entregue,
+              "obs": str(d.get("obs") or "").strip()[:1000], "parcelas": _parcelas(total, n, primeiro)}
+        _numera(pr)
+        l.setdefault("projetos", []).append(pr)
+        registrar(l, "nota", f"Projeto: {desc}, {fmt_reais(total)}" + (f" em {n}x" if n > 1 else "") +
+                  f", primeiro vencimento em {datetime.date.fromisoformat(primeiro).strftime('%d/%m/%Y')}")
+        salvar_leads()
+        return 201, projeto_publico(pr)
+
+
+def pagar_parcela(pid, n, pago_em=None, desfazer=False):
+    with lock:
+        l, pr = achar_projeto(pid)
+        p = next((x for x in (pr or {}).get("parcelas", []) if x["n"] == n), None)
+        if not p:
+            return 404, {"erro": "Parcela não encontrada."}
+        rot = f"parcela {n}/{len(pr['parcelas'])} de {pr['descricao']} ({fmt_reais(p['valor'])})"
+        if desfazer:
+            p["pago_em"] = None
+            registrar(l, "nota", f"Pagamento desfeito: {rot}")
+        else:
+            data, erro = _data(pago_em or _hoje(), "data do pagamento")
+            if erro:
+                return 400, {"erro": erro}
+            p["pago_em"] = data
+            registrar(l, "nota", f"Recebido: {rot} em {datetime.date.fromisoformat(data).strftime('%d/%m/%Y')}")
+        salvar_leads()
+        return 200, projeto_publico(pr)
+
+
+def reparcelar(pid, d):
+    """Divide o que falta pagar em novas parcelas (as pagas ficam como estão)."""
+    n = _n_parcelas(d.get("parcelas"))
+    primeiro, erro = _data(d.get("primeiro_vencimento"), "primeiro vencimento")
+    if n is None:
+        return 400, {"erro": f"Parcelas: de 1 a {PARCELAS_MAX}."}
+    if erro:
+        return 400, {"erro": erro}
+    with lock:
+        l, pr = achar_projeto(pid)
+        if not pr:
+            return 404, {"erro": "Projeto não encontrado."}
+        pagas = [p for p in pr["parcelas"] if p["pago_em"]]
+        aberto = sum(p["valor"] for p in pr["parcelas"] if not p["pago_em"])
+        if not aberto:
+            return 400, {"erro": "Não há valor em aberto neste projeto."}
+        pr["parcelas"] = pagas + _parcelas(aberto, n, primeiro)
+        _numera(pr)
+        registrar(l, "nota", f"Reparcelado: {fmt_reais(aberto)} de {pr['descricao']} em {n}x, a partir de "
+                  f"{datetime.date.fromisoformat(primeiro).strftime('%d/%m/%Y')}")
+        salvar_leads()
+        return 200, projeto_publico(pr)
+
+
+def editar_projeto(pid, d):
+    with lock:
+        l, pr = achar_projeto(pid)
+        if not pr:
+            return 404, {"erro": "Projeto não encontrado."}
+        if "descricao" in d:
+            desc = str(d.get("descricao") or "").strip()[:200]
+            if not desc:
+                return 400, {"erro": "Informe a descrição."}
+            pr["descricao"] = desc
+        if "obs" in d:
+            pr["obs"] = str(d.get("obs") or "").strip()[:1000]
+        if "entregue_em" in d:
+            if d["entregue_em"]:
+                data, erro = _data(d["entregue_em"], "entrega")
+                if erro:
+                    return 400, {"erro": erro}
+                pr["entregue_em"] = data
+            else:
+                pr["entregue_em"] = None
+        salvar_leads()
+        return 200, projeto_publico(pr)
+
+
+def apagar_projeto(pid):
+    with lock:
+        l, pr = achar_projeto(pid)
+        if not pr:
+            return 404, {"erro": "Projeto não encontrado."}
+        l["projetos"].remove(pr)
+        registrar(l, "nota", f"Projeto apagado: {pr['descricao']}")
+        salvar_leads()
+        return 200, {"ok": True}
+
+
+def lista_clientes():
+    """Clientes (leads com projeto) e os totais: recebido, recebido no mês, a receber e atrasado.
+    Quem tem parcela atrasada vem primeiro; depois, pela próxima parcela."""
+    hoje = _hoje()
+    with lock:
+        cs = []
+        for l in leads.values():
+            if not l.get("projetos"):
+                continue
+            prs = [projeto_publico(pr, hoje) for pr in l["projetos"]]
+            abertas = [p for pr in prs for p in pr["parcelas"] if not p["pago_em"]]
+            cs.append({"lead": {k: l.get(k) for k in ("id", "nome", "categoria", "cidade", "uf", "status", "whatsapp")},
+                       "projetos": prs, "total": sum(pr["total"] for pr in prs), "pago": sum(pr["pago"] for pr in prs),
+                       "em_aberto": sum(pr["em_aberto"] for pr in prs), "atrasado": sum(pr["atrasado"] for pr in prs),
+                       "proximo_vencimento": min((p["vencimento"] for p in abertas), default=None)})
+    pagas = [p for c in cs for pr in c["projetos"] for p in pr["parcelas"] if p["pago_em"]]
+    cs.sort(key=lambda c: (not c["atrasado"], c["proximo_vencimento"] or "9999", c["lead"]["nome"]))
+    return {"hoje": hoje, "clientes": cs,
+            "totais": {"recebido": sum(p["valor"] for p in pagas),
+                       "recebido_mes": sum(p["valor"] for p in pagas if p["pago_em"][:7] == hoje[:7]),
+                       "a_receber": sum(c["em_aberto"] for c in cs), "atrasado": sum(c["atrasado"] for c in cs),
+                       "clientes": len(cs)}}
+
+
+def lembrete_pagamento(pid):
+    """Rascunho de lembrete (tipo resposta) para a parcela em aberto mais antiga. O usuário revisa e
+    aprova na tela Aprovar envios, como qualquer outro."""
+    with lock:
+        l, pr = achar_projeto(pid)
+        if not pr:
+            return 404, {"erro": "Projeto não encontrado."}
+        abertas = sorted((p for p in pr["parcelas"] if not p["pago_em"]), key=lambda p: p["vencimento"])
+        if not abertas:
+            return 400, {"erro": "Este projeto já está pago."}
+        p, hoje = abertas[0], _hoje()
+        venc = datetime.date.fromisoformat(p["vencimento"]).strftime("%d/%m")
+        qual = f"da parcela {p['n']}/{len(pr['parcelas'])}" if len(pr["parcelas"]) > 1 else "do valor"
+        quando = f"que venceu em {venc}" if p["vencimento"] < hoje else "que vence hoje" if p["vencimento"] == hoje else f"que vence em {venc}"
+        texto = (f"Oi, tudo bem? Passando só pra lembrar {qual} de {fmt_reais(p['valor'])} ({pr['descricao']}), {quando}. "
+                 "Se ficar mais tranquilo pagar em outra data ou dividir, é só me falar. Qualquer coisa, estou por aqui!")
+        lid = l["id"]
+    r, erro = criar_rascunho(lid, texto, "resposta", None, f"Pagamento: {fmt_reais(p['valor'])} {quando}")
+    return (201, rascunho_publico(r)) if r else (400, {"erro": erro})
+
+
 # ── Resumo do dia ───────────────────────────────────────────────────────────────
 def resumo_dia(agora=None):
     """Números de hoje e a lista do que fazer, para a tela Início e para o agente."""
@@ -1630,12 +1883,23 @@ def resumo_dia(agora=None):
         reunioes = [l["nome"] for l in leads.values() if l["status"] == "reuniao"]
     fu = lista_followup(agora)
     n_cand = len(candidatos("primeiro", 100))
+    cli = lista_clientes()
+    em3 = (datetime.date.fromisoformat(cli["hoje"]) + datetime.timedelta(days=3)).isoformat()
+    cobrar = [c for c in cli["clientes"] if c["atrasado"]]
+    vencendo = [c for c in cli["clientes"] if not c["atrasado"] and c["proximo_vencimento"] and c["proximo_vencimento"] <= em3]
     afazer = []
     parar = [x for x in tratar if x["classe"] == "parar"]
     if parar:
         afazer.append(f"Bloquear {len(parar)} {'número que pediu' if len(parar) == 1 else 'números que pediram'} para parar (aba Mensagens).")
     if incertos:
         afazer.append(f"Conferir {incertos} envio{'s' if incertos > 1 else ''} incerto{'s' if incertos > 1 else ''} no WhatsApp (aba Mensagens).")
+    if cobrar:
+        afazer.append(f"Pagamento atrasado de {len(cobrar)} cliente{'s' if len(cobrar) > 1 else ''}: "
+                      + ", ".join(f"{c['lead']['nome']} ({fmt_reais(c['atrasado'])})" for c in cobrar[:3])
+                      + ("…" if len(cobrar) > 3 else "") + " (Clientes).")
+    if vencendo:
+        afazer.append("Vence nos próximos 3 dias: " + ", ".join(c["lead"]["nome"] for c in vencendo[:3])
+                      + ("…" if len(vencendo) > 3 else "") + " (Clientes).")
     quentes = [x for x in tratar if x["classe"] in ("reuniao", "interesse", "duvida")]
     if quentes:
         afazer.append(f"Responder {len(quentes)} lead{'s' if len(quentes) > 1 else ''} com interesse ou pergunta: "
@@ -1652,7 +1916,8 @@ def resumo_dia(agora=None):
             "respostas_hoje": respostas_hoje, "para_tratar": len(tratar), "pediram_parar": len(parar),
             "incertos": incertos, "rascunhos_pendentes": pend, "followups_prontos": len(fu["prontos"]),
             "followups_aguardando": fu["aguardando"], "leads_disponiveis": n_cand, "buscas_hoje": len(b_hoje),
-            "novos_leads_hoje": novos_hoje, "buscas_ativas": ativas, "reunioes": reunioes[:10], "afazer": afazer}
+            "novos_leads_hoje": novos_hoje, "buscas_ativas": ativas, "reunioes": reunioes[:10],
+            "a_receber": cli["totais"]["a_receber"], "atrasado": cli["totais"]["atrasado"], "afazer": afazer}
 
 
 # ── Desempenho: taxa de resposta por tipo, modelo, categoria e cidade ────────────
@@ -1991,6 +2256,8 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/leads":
             with lock:
                 return self._envia(200, [lead_publico(l) for l in leads.values()])
+        if path == "/api/clientes":
+            return self._envia(200, lista_clientes())
         if path == "/api/conversas/sem-numero":
             try:
                 return self._envia(200, conversas_sem_numero())
@@ -2138,6 +2405,15 @@ class H(BaseHTTPRequestHandler):
                     fila_cond.notify()
             salvar_busca(b)
             return self._envia(200, resumo_busca(b))
+        m = re.fullmatch(r"/api/leads/([\w-]+)/projetos", path)
+        if m:
+            return self._envia(*criar_projeto(m.group(1), self._corpo()))
+        m = re.fullmatch(r"/api/projetos/([0-9a-f]{10})/parcelas/(\d{1,2})/(pagar|desfazer)", path)
+        if m:
+            return self._envia(*pagar_parcela(m.group(1), int(m.group(2)), self._corpo().get("pago_em"), m.group(3) == "desfazer"))
+        m = re.fullmatch(r"/api/projetos/([0-9a-f]{10})/(reparcelar|lembrete)", path)
+        if m:
+            return self._envia(*(reparcelar(m.group(1), self._corpo()) if m.group(2) == "reparcelar" else lembrete_pagamento(m.group(1))))
         m = re.fullmatch(r"/api/leads/([\w-]+)/conversa", path)
         if m:   # vincular à mão a conversa cujo telefone o WhatsApp não informou
             return self._envia(*vincular_conversa(m.group(1), self._corpo().get("chat_lid")))
@@ -2213,6 +2489,9 @@ class H(BaseHTTPRequestHandler):
         self._envia(404, {"erro": "não encontrado"})
 
     def do_PATCH(self):
+        mp = re.fullmatch(r"/api/projetos/([0-9a-f]{10})", self._rota())
+        if mp:
+            return self._envia(*editar_projeto(mp.group(1), self._corpo()))
         ma = re.fullmatch(r"/api/agendas/([0-9a-f]{10})", self._rota())
         if ma:
             d = self._corpo()
@@ -2281,6 +2560,9 @@ class H(BaseHTTPRequestHandler):
         self._envia(200, config)
 
     def do_DELETE(self):
+        mp = re.fullmatch(r"/api/projetos/([0-9a-f]{10})", self._rota())
+        if mp:
+            return self._envia(*apagar_projeto(mp.group(1)))
         ma = re.fullmatch(r"/api/agendas/([0-9a-f]{10})", self._rota())
         if ma:
             with lock:
@@ -2312,7 +2594,7 @@ class H(BaseHTTPRequestHandler):
                 if b["id"] in l["buscas"]:
                     l["buscas"].remove(b["id"])
                 trabalhado = l["status"] != "novo" or l.get("obs") or len(l.get("historico", [])) > 1
-                if not l["buscas"] and not (manter_trabalhados and trabalhado):
+                if not l["buscas"] and not (manter_trabalhados and trabalhado) and not l.get("projetos"):   # cliente nunca
                     del leads[lid]
         try:
             os.remove(os.path.join(DIR_BUSCAS, f"{b['id']}.json"))
