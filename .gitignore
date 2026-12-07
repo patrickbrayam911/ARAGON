@@ -29,3 +29,6 @@ evolution_instances/
 # Anotações locais de trabalho (não publicar)
 handoff.md
 instrucoes.md
+
+# Lista local de valores privados da trava de privacidade (.githooks/)
+.githooks/privados.local

@@ -34,7 +34,7 @@ A fila de envio manual fica em `http://localhost:8090/fila` (precisa de `painel/
 - **Uma busca por vez.** A fila do painel é sequencial de propósito. Buscas em paralelo aumentam o risco de o Google bloquear o IP.
 - **Busca grande** (`completa`, `cidade`, muitos nichos): avise uma vez sobre tempo e risco de limitação do IP, depois prossiga sem pedir confirmação. Recuse só uso claramente abusivo (vigiar pessoas, spam).
 - **Segundo plano:** acompanhe buscas com `run_in_background: true`. O `sleep` em primeiro plano é bloqueado.
-- **Dados pessoais:** telefone e email de leads são dados pessoais (LGPD). Resuma no chat e não cole listas grandes. `painel/dados/` e `.env` ficam fora do git. Confira o `.gitignore` antes de qualquer push.
+- **Dados pessoais:** telefone e email de leads são dados pessoais (LGPD). Resuma no chat e não cole listas grandes. `painel/dados/` e `.env` ficam fora do git. A trava `.githooks/` (`git config core.hooksPath .githooks`) bloqueia dado pessoal no commit e no push; nos testes, use números fictícios. Nunca use `--no-verify` para contornar.
 - **Segurança:** o motor (8080) e o painel (8090) não têm autenticação e escutam só em `127.0.0.1`. Nunca exponha nenhum dos dois na internet sem um proxy com autenticação na frente.
 - **Ritmo de contato:** sugira lotes pequenos por dia (20 a 30) e textos variados. Não crie mensagens idênticas em massa.
 - **Sem invenção:** campo vazio é campo vazio. Não deduza email, site ou dono do negócio.

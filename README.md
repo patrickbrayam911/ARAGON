@@ -187,6 +187,16 @@ python3 painel/test_painel.py      # painel: mensagens, limite diário, envio in
 python3 scripts/test_scrape.py     # scraper
 ```
 
+## Trava contra dado pessoal no git
+
+O repositório é público e o painel guarda dados pessoais. Ative a trava uma vez em cada cópia:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Antes de cada commit e de cada push, `scripts/verificar_privacidade.py` bloqueia arquivos de `painel/dados/`, `painel/backups/` e `.env`, e qualquer telefone, e-mail ou ID de conversa que exista nos seus dados, além das chaves do `.env`. Valores extras (chave Pix, telefone de cliente que não é lead) vão em `.githooks/privados.local`, um por linha; esse arquivo fica fora do git. Números fictícios dos testes passam com um aviso. Para conferir à mão o que ainda não subiu: `python3 scripts/verificar_privacidade.py --pendentes`.
+
 ## CLI do scraper
 
 Também é possível usar o coletor sem passar pelo painel. Exemplos:
