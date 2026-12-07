@@ -120,7 +120,7 @@ O envio continua sendo seu: na tela **Prospecção → Aprovar envios**, cada ra
 
 O servidor só aceita envio vindo da página do painel: o navegador marca isso sozinho, e scripts, agentes ou outros sites não. Assim a automação vai até a porta, mas nenhuma mensagem sai sem o clique de uma pessoa.
 
-Rotas: `GET /api/candidatos?tipo=primeiro|followup&n=20`, `POST /api/rascunhos` (`itens`), `POST /api/rascunhos/gerar`, `GET /api/rascunhos`, `PATCH /api/rascunhos/{id}`, `POST /api/rascunhos/{id}/descartar`. Rascunhos ficam em `painel/dados/rascunhos.json`.
+Rotas: `GET /api/candidatos?tipo=primeiro|followup&n=20`, `GET /api/leads/{id}/conversa`, `POST /api/rascunhos` (`itens`, com `tipo` `primeiro`, `followup` ou `resposta`), `POST /api/rascunhos/gerar`, `GET /api/rascunhos`, `PATCH /api/rascunhos/{id}`, `POST /api/rascunhos/{id}/descartar`. Rascunhos ficam em `painel/dados/rascunhos.json`.
 
 ### Rotina do dia, respostas e buscas agendadas
 

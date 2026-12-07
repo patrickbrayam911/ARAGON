@@ -841,6 +841,48 @@ def atualizar_mensagem(m, recentes):
     return mudou
 
 
+def _variantes_tel(tel):
+    """O mesmo celular com e sem o nono dígito (o WhatsApp guarda alguns números sem ele)."""
+    tel = re.sub(r"\D", "", str(tel or ""))
+    out = [tel]
+    if len(tel) == 12 and tel.startswith("55"):
+        out.append(tel[:4] + "9" + tel[4:])
+    elif len(tel) == 13 and tel.startswith("55") and tel[4] == "9":
+        out.append(tel[:4] + tel[5:])
+    return [t for t in out if 10 <= len(t) <= 15]
+
+
+def conversa_lead(l, n=40):
+    """Últimas mensagens da conversa com o lead no WhatsApp conectado (as do painel, as do celular e as
+    dele), da mais antiga para a mais nova. Só leitura: serve para o agente preparar uma resposta."""
+    tels = _variantes_tel(l.get("whatsapp"))
+    if not tels:
+        return []
+    with lock:
+        lids = {j for m in mensagens.values() if m["lead_id"] == l["id"]
+                for j in (m.get("chat_lid"), m.get("chat_jid")) if "@lid" in str(j or "")}
+    recs = []
+    for t in tels:   # na v2.3.8 a conversa fica sob um JID "@lid"; o telefone aparece em remoteJidAlt
+        recs += _busca_evo({"key": {"remoteJid": f"{t}@s.whatsapp.net"}}, 100)
+        recs += _busca_evo({"key": {"remoteJidAlt": f"{t}@s.whatsapp.net"}}, 100)
+    lids |= {r["key"]["remoteJid"] for r in recs
+             if str(r["key"].get("remoteJid", "")).endswith("@lid") and mesmo_tel(r["key"].get("remoteJidAlt"), tels[0])}
+    for j in lids:
+        recs += _busca_evo({"key": {"remoteJid": j}}, 100)
+    vistos, out = set(), []
+    for r in recs:   # a API às vezes ignora o filtro: confere aqui se a mensagem é desta conversa
+        k = r["key"]
+        if not k.get("id") or k["id"] in vistos:
+            continue
+        if not (k.get("remoteJid") in lids or mesmo_tel(k.get("remoteJid"), tels[0]) or mesmo_tel(k.get("remoteJidAlt"), tels[0])):
+            continue
+        vistos.add(k["id"])
+        out.append({"id": k["id"], "t": r.get("messageTimestamp") or 0, "de": "voce" if k.get("fromMe") else "lead",
+                    "texto": _texto_evo(r)[:2000]})
+    out.sort(key=lambda x: x["t"])
+    return out[-max(1, min(200, n)):]
+
+
 def importar_envios_antigos(recentes):
     """Leads com "Enviado pela Evolution API" no histórico e sem registro em mensagens.json
     (envios feitos antes da aba Mensagens existir) passam a ser acompanhados."""
@@ -1042,7 +1084,7 @@ def lista_followup(agora=None):
     return {"dias": FOLLOWUP_DIAS, "prontos": prontos, "aguardando": aguardando}
 
 
-def enviar_whatsapp(lid, texto, followup=False, modelo_id=None):
+def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
     """Envio individual pela Evolution, com todas as travas (bloqueio, elegibilidade, um por vez,
     incerto, limite e intervalo). Devolve (código HTTP, corpo). Quem chama já tem a confirmação do usuário."""
     with lock:
@@ -1059,6 +1101,8 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None):
             if motivo:
                 return (400, {"erro": motivo})
             elegivel = True
+        if resposta and not followup:   # continuar uma conversa: não exige status Novo
+            elegivel = bool(l and l.get("status") in STATUS_CONVERSA and not l.get("fechado"))
         if not elegivel or not (10 <= len(telefone) <= 15) or not texto or len(texto) > 2000:
             return (400, {"erro": "Lead não elegível, telefone ou mensagem inválidos."})
         if whatsapp_envios_ativos:   # um envio por vez no painel inteiro
@@ -1085,9 +1129,9 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None):
                 mid = "incerto-" + uuid.uuid4().hex[:12]
                 mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
                                   "status": "", "status_em": agora, "chat_jid": None, "respostas": [],
-                                  "verificado_em": 0, "incerto": True, "followup": followup} | modelo
+                                  "verificado_em": 0, "incerto": True, "followup": followup, "resposta": resposta} | modelo
                 salvar_mensagens()
-                registrar(l, "nota", ("Follow-up" if followup else "Envio") +
+                registrar(l, "nota", ("Follow-up" if followup else "Resposta" if resposta else "Envio") +
                           " pelo WhatsApp com resultado incerto (sem resposta da Evolution API)")
                 salvar_leads()
             return (504, {"erro": "Resultado incerto: a Evolution API não respondeu a tempo. "
@@ -1100,9 +1144,11 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None):
             mid = resp["key"]["id"]
             mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
                               "status": _status_evo(resp.get("status")) or "PENDING", "status_em": agora,
-                              "chat_jid": None, "respostas": [], "verificado_em": 0, "followup": followup} | modelo
+                              "chat_jid": None, "respostas": [], "verificado_em": 0, "followup": followup,
+                              "resposta": resposta} | modelo
             salvar_mensagens()
-            registrar(l, "whatsapp", "Follow-up enviado pela Evolution API" if followup else "Enviado pela Evolution API")
+            registrar(l, "whatsapp", "Follow-up enviado pela Evolution API" if followup else
+                      "Resposta enviada pela Evolution API" if resposta else "Enviado pela Evolution API")
             if l["status"] == "novo" and config.get("auto_contatado", True):
                 l["status"] = "contatado"
                 registrar(l, "status", "Status: Contatado")
@@ -1220,7 +1266,9 @@ def agendador():
 # as mesmas travas da fila (enviar_whatsapp). Assim um agente automatiza tudo até a porta.
 RASC_MAX_PENDENTES = 200
 RASC_GUARDAR = 30 * 86400      # rascunhos já resolvidos somem depois de 30 dias
-TIPOS_RASC = ("primeiro", "followup")
+TIPOS_RASC = ("primeiro", "followup", "resposta")   # resposta: continuar uma conversa já aberta
+TIPOS_GERAR = ("primeiro", "followup")               # candidatos e geração por modelo
+STATUS_CONVERSA = ("novo", "contatado", "respondeu", "reuniao")   # quem pode receber uma resposta
 
 
 def score_lead(l):
@@ -1243,6 +1291,12 @@ def pode_rascunho(l, tipo):
         return MSG_BLOQUEADO
     if tipo == "followup":
         return followup_bloqueio(l)
+    if tipo == "resposta":
+        if l.get("status") not in STATUS_CONVERSA or l.get("fechado"):
+            return "Resposta só para leads em Novo, Contatado, Respondeu ou Reunião."
+        if not 10 <= len(re.sub(r"\D", "", str(l.get("whatsapp") or ""))) <= 15:
+            return "Lead sem WhatsApp."
+        return None
     if l.get("status") != "novo" or l.get("fechado"):
         return "O primeiro contato é só para leads em Novo."
     if not 10 <= len(re.sub(r"\D", "", str(l.get("whatsapp") or ""))) <= 15:
@@ -1258,7 +1312,7 @@ def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="
     """Devolve (rascunho, None) ou (None, erro)."""
     texto = str(texto or "").strip()
     if tipo not in TIPOS_RASC:
-        return None, "Tipo inválido: use primeiro ou followup."
+        return None, "Tipo inválido: use primeiro, followup ou resposta."
     if not texto or len(texto) > 2000:
         return None, "Mensagem vazia ou com mais de 2000 caracteres."
     agora = time.time()
@@ -1354,7 +1408,7 @@ def enviar_rascunho(rid, texto=None):
             if texto != r["texto"]:
                 r["texto"], r["editado"] = texto, True
         lid, txt, tipo, modelo = r["lead_id"], r["texto"], r["tipo"], r.get("modelo")
-    codigo, corpo = enviar_whatsapp(lid, txt, tipo == "followup", modelo)
+    codigo, corpo = enviar_whatsapp(lid, txt, tipo == "followup", modelo, tipo == "resposta")
     with lock:
         if codigo == 200 or corpo.get("incerto"):
             r["estado"], r["resolvido_em"] = ("enviado" if codigo == 200 else "incerto"), time.time()
@@ -1408,16 +1462,23 @@ def respostas_para_tratar():
                 atual = por_lead.get(m["lead_id"])
                 if not atual or r["t"] > atual["t"]:
                     por_lead[m["lead_id"]] = r
+        enviado = {}   # último contato nosso por lead: pela fila ou registrado à mão (wa.me, celular)
+        for m in mensagens.values():
+            enviado[m["lead_id"]] = max(enviado.get(m["lead_id"], 0), m["enviado_em"])
         out = []
         for lid, r in por_lead.items():
             l = leads.get(lid)
             if not l or l["status"] not in ("contatado", "respondeu") or lead_bloqueado(l):
                 continue
+            ultimo = max([enviado.get(lid, 0)] + [e["t"] for e in l.get("historico", []) if e["tipo"] == "whatsapp"])
+            if ultimo > r["t"]:   # já respondemos depois da última mensagem dele
+                continue
             classe, rotulo = classificar(r.get("texto", ""))
             acao, dica = SUGESTAO[classe]
             out.append({"lead_id": lid, "nome": l["nome"], "status": l["status"], "categoria": l.get("categoria", ""),
                         "cidade": l.get("cidade", ""), "resposta": r.get("texto", ""), "t": r["t"],
-                        "classe": classe, "rotulo": rotulo, "acao": acao, "dica": dica})
+                        "classe": classe, "rotulo": rotulo, "acao": acao, "dica": dica,
+                        "rascunho_pendente": _pendente(lid)})
     return sorted(out, key=lambda x: -x["t"])
 
 
@@ -1533,7 +1594,7 @@ def desempenho(dias=30, agora=None):
                     dono[antes[-1]["id"]].append(r)
             no_periodo = []
             for m in ms:
-                if m["enviado_em"] < desde:
+                if m["enviado_em"] < desde or m.get("resposta"):   # resposta em conversa não é prospecção
                     continue
                 rs = dono[m["id"]]
                 mid, mnome = modelo_do_envio(m, l, tpls)
@@ -1768,7 +1829,7 @@ class H(BaseHTTPRequestHandler):
             except ValueError:
                 n = 20
             tipo = q.get("tipo", "primeiro")
-            if tipo not in TIPOS_RASC:
+            if tipo not in TIPOS_GERAR:
                 return self._envia(400, {"erro": "Tipo inválido: use primeiro ou followup."})
             return self._envia(200, candidatos(tipo, n, q.get("cidade", ""), q.get("sem_site") in ("1", "true")))
         if path == "/api/desempenho":
@@ -1799,6 +1860,22 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/leads":
             with lock:
                 return self._envia(200, [lead_publico(l) for l in leads.values()])
+        m = re.fullmatch(r"/api/leads/([\w-]+)/conversa", path)
+        if m:
+            with lock:
+                l = leads.get(m.group(1))
+            if not l:
+                return self._envia(404, {"erro": "Lead não encontrado."})
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                n = int(q.get("n", ["40"])[0])
+            except ValueError:
+                n = 40
+            try:
+                return self._envia(200, {"lead_id": l["id"], "nome": l["nome"], "status": l["status"],
+                                         "mensagens": conversa_lead(l, n)})
+            except RuntimeError as e:
+                return self._envia(502, {"erro": str(e)})
         m = re.fullmatch(r"/api/leads/([\w-]+)", path)
         if m and m.group(1) in leads:
             with lock:
@@ -1871,7 +1948,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/rascunhos/gerar":
             d = self._corpo()
             tipo = d.get("tipo") or "primeiro"
-            if tipo not in TIPOS_RASC:
+            if tipo not in TIPOS_GERAR:
                 return self._envia(400, {"erro": "Tipo inválido: use primeiro ou followup."})
             try:
                 n = max(1, min(50, int(d.get("n") or 10)))

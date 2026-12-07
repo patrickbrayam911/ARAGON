@@ -91,6 +91,10 @@ Faça isto uma vez, com calma. São 10 minutos que evitam o número ser banido.
 
 Rascunho que não foi aprovado hoje continua lá amanhã.
 
+Acima do rascunho, os filtros **Todos**, **Primeiro contato**, **Follow-up** e **Resposta** mostram só um tipo por vez. Por exemplo: deixe em **Follow-up** para enviar só os follow-ups.
+
+**Responder uma conversa com ajuda do agente:** peça "veja a conversa com [nome do lead] e monte a resposta" (se o lead ainda não estiver no painel, cadastre antes em Leads ou peça ao agente). O agente lê a conversa no WhatsApp conectado, inclusive o que você mandou pelo celular, e deixa um rascunho do tipo **Resposta**. Na tela Aprovar envios, a conversa aparece acima do texto para você conferir antes de aprovar. Responder não muda o status do lead.
+
 ### No fim do dia (ou na sexta): 5 minutos
 
 7. Olhe **Mensagens**: quantas foram entregues, lidas e respondidas.

@@ -1039,7 +1039,8 @@ async function desenhaTratar(){
 // ═════════════ APROVAR ENVIOS ═════════════
 // Rascunhos preparados pelo agente (API) ou pelo botão Gerar. Nada sai sem o clique em
 // "Aprovar e enviar" aqui: o servidor recusa envio que não venha desta página.
-const AP = { pulados: [], tick: null };
+const AP = { pulados: [], tick: null, filtro: "todos" };
+const TIPO_RASC = { primeiro: "Primeiro contato", followup: "Follow-up", resposta: "Resposta" };
 VIEWS.aprovar = async () => {
   crumbs([["Prospecção","#/buscas"],["Aprovar envios"]]);
   clearInterval(AP.tick);
@@ -1048,16 +1049,23 @@ VIEWS.aprovar = async () => {
   catch(err){ $("#page").innerHTML = `<div class="card"><div class="empty"><b>Não consegui carregar</b>${esc(err.message)}</div></div>`; return; }
   if(rota().v!=="aprovar") return;
   S.nRasc = rs.length; renderNav();
+  const nTipo = t => rs.filter(x => x.tipo===t).length;
+  if(AP.filtro!=="todos" && !nTipo(AP.filtro)) AP.filtro = "todos";
+  const filtros = `<div class="chips" id="apFiltro" style="margin-bottom:14px">${[["todos","Todos",rs.length],
+      ...Object.entries(TIPO_RASC).map(([t,n])=>[t,n,nTipo(t)])].filter(f=>f[0]==="todos"||f[2])
+      .map(([t,n,c])=>`<span class="chip ${AP.filtro===t?"on":""}" data-f="${t}">${n} (${c})</span>`).join("")}</div>`;
+  if(AP.filtro!=="todos") rs = rs.filter(x => x.tipo===AP.filtro);
   const envEm = Date.now();
   rs.sort((a,b) => AP.pulados.indexOf(a.id) - AP.pulados.indexOf(b.id));   // pulados vão para o fim
   const r = rs[0], prox = rs.slice(1, 8);
   const gerar = `<div class="row" style="gap:8px;flex-wrap:wrap">
-      <select class="in" id="gTipo" style="width:auto"><option value="primeiro">Primeiro contato</option><option value="followup">Follow-up</option></select>
+      <select class="in" id="gTipo" style="width:auto"><option value="primeiro">Primeiro contato</option><option value="followup" ${AP.filtro==="followup"?"selected":""}>Follow-up</option></select>
       <input class="in" id="gN" type="number" min="1" max="50" value="10" style="width:80px" aria-label="Quantos">
       <button class="btn" id="gBtn">${ic("spark")}Gerar rascunhos</button></div>`;
   $("#page").innerHTML = `<div class="ph"><div><h1>Aprovar envios</h1><p>Mensagens preparadas pelo agente ou pelos seus modelos. Cada uma só sai quando você aprova. Hoje: <b>${env.enviados_hoje} de ${env.limite}</b> envios.</p></div>
     <div class="acts">${gerar}</div></div>
     ${!wa.conectado?`<div class="note err" style="margin-bottom:16px">${ic("flag")}<span><b>WhatsApp desconectado.</b> Conecte pela <a href="/fila">fila de envio</a> (botão Conectar WhatsApp) antes de aprovar.</span></div>`:""}
+    ${S.nRasc ? filtros : ""}
     ${!r ? `<div class="card"><div class="empty" style="padding:60px 20px"><div class="ic">${ic("check")}</div><b>Nenhum rascunho esperando aprovação</b>Peça ao agente "monte a lista de hoje" ou use <b>Gerar rascunhos</b> acima: os leads com melhor chance recebem um texto a partir dos seus modelos, alternando entre eles.</div></div>` : `
     <div class="grid" style="grid-template-columns:${innerWidth<900?"1fr":"minmax(0,1fr) 320px"};align-items:start">
       <div class="card fade"><div class="card-b" style="padding:20px 22px">
@@ -1065,12 +1073,13 @@ VIEWS.aprovar = async () => {
         <h2 style="margin:0 0 2px;font-size:22px">${esc(r.lead.nome)}</h2>
         <div class="muted sm" style="margin-bottom:10px">${esc([r.lead.categoria, r.lead.bairro, r.lead.cidade].filter(Boolean).join(" · "))}</div>
         <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:14px">
-          <span class="pill nodot">${r.tipo==="followup"?"Follow-up":"Primeiro contato"}</span>
+          <span class="pill nodot">${TIPO_RASC[r.tipo]||r.tipo}</span>
           <span class="pill nodot">${r.origem==="agente"?"Preparado pelo agente":"Gerado pelo modelo"}</span>
           ${r.motivo?`<span class="pill nodot">${esc(r.motivo)}</span>`:""}
           ${r.lead.maps?`<a class="pill nodot" href="${esc(r.lead.maps)}" target="_blank" rel="noopener">Ver no Maps</a>`:""}
         </div>
         ${r.invalido?`<div class="note err" style="margin-bottom:12px">${ic("flag")}<span><b>Este rascunho não pode mais ser enviado.</b> ${esc(r.invalido)} Descarte o rascunho.</span></div>`:""}
+        ${r.tipo==="resposta"?`<div id="apConversa" class="sm" style="margin-bottom:14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;max-height:260px;overflow:auto"><span class="muted">Carregando a conversa…</span></div>`:""}
         <label class="lbl" for="apTxt" style="margin-top:0">Mensagem (edite à vontade antes de aprovar)</label>
         <textarea class="in" id="apTxt" rows="6">${esc(r.texto)}</textarea>
         <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
@@ -1081,7 +1090,7 @@ VIEWS.aprovar = async () => {
         <div class="xs muted" id="apAviso" style="margin-top:10px">Ao aprovar, a mensagem sai pelo seu WhatsApp para ${esc(r.lead.nome)}. Descartar o rascunho não mexe no lead.</div>
       </div></div>
       <div class="card fade"><div class="card-h"><h3>Na fila (${rs.length})</h3></div><div class="card-b sm">
-        ${prox.length?prox.map(p=>`<div style="padding:8px 0;border-top:1px solid var(--line)"><b>${esc(p.lead.nome)}</b> <span class="xs muted">${p.tipo==="followup"?"follow-up":""}</span>${p.invalido?` <span class="xs" style="color:var(--err)">inválido</span>`:""}<div class="xs muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.texto)}</div></div>`).join(""):`<span class="muted">Este é o último.</span>`}
+        ${prox.length?prox.map(p=>`<div style="padding:8px 0;border-top:1px solid var(--line)"><b>${esc(p.lead.nome)}</b> <span class="xs muted">${p.tipo==="primeiro"?"":esc((TIPO_RASC[p.tipo]||"").toLowerCase())}</span>${p.invalido?` <span class="xs" style="color:var(--err)">inválido</span>`:""}<div class="xs muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.texto)}</div></div>`).join(""):`<span class="muted">Este é o último.</span>`}
         ${rs.length>prox.length+1?`<div class="xs muted" style="margin-top:8px">e mais ${rs.length-prox.length-1}</div>`:""}
       </div></div>
     </div>`}`;
@@ -1093,7 +1102,14 @@ VIEWS.aprovar = async () => {
     catch(err){ toast(err.message); }
     VIEWS.aprovar();
   };
+  $$("#apFiltro .chip").forEach(c => c.onclick = () => { AP.filtro = c.dataset.f; VIEWS.aprovar(); });
   if(!r) return;
+  if(r.tipo==="resposta") api(`/api/leads/${encodeURIComponent(r.lead_id)}/conversa?n=12`).then(c => {
+    const el = $("#apConversa"); if(!el) return;
+    el.innerHTML = `<div class="xs muted" style="margin-bottom:6px">Últimas mensagens da conversa</div>` + (c.mensagens.length ? c.mensagens.map(x =>
+      `<div style="margin:4px 0;${x.de==="voce"?"text-align:right":""}"><span class="xs muted">${x.de==="voce"?"Você":"Lead"} · ${new Date(x.t*1000).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</span><div style="white-space:pre-wrap">${esc(x.texto)}</div></div>`).join("")
+      : `<span class="muted">Nenhuma mensagem encontrada no WhatsApp conectado.</span>`);
+  }).catch(err => { const el = $("#apConversa"); if(el) el.innerHTML = `<span class="muted">Não consegui ler a conversa: ${esc(err.message)}</span>`; });
   const btn = $("#apEnv");
   const atualiza = () => {
     if(!btn || r.invalido || !wa.conectado) return;

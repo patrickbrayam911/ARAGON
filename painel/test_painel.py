@@ -30,7 +30,7 @@ class Base(unittest.TestCase):
         for n, v in self._orig.items():
             setattr(srv, n, v)
 
-    def evolution(self, recentes=(), por_id=None, envio=None):
+    def evolution(self, recentes=(), por_id=None, envio=None):   # where.key.* filtra recentes pelos campos dados
         """Simula a Evolution: findMessages sem where devolve `recentes` (mais novas primeiro);
         where.key.id devolve `por_id[id]`; where.key.remoteJid filtra `recentes`."""
         por_id = por_id or {}
@@ -47,7 +47,7 @@ class Base(unittest.TestCase):
             k = w["key"]
             if "id" in k:
                 return {"messages": {"records": [por_id[k["id"]]] if k["id"] in por_id else []}}
-            return {"messages": {"records": [r for r in recentes if r["key"]["remoteJid"] == k["remoteJid"]]}}
+            return {"messages": {"records": [r for r in recentes if all(r["key"].get(c) == v for c, v in k.items())]}}
         srv.evolution_request = falso
 
 
@@ -754,6 +754,8 @@ class RespostasEResumo(ServidorHTTP):
         self.assertEqual([(x["lead_id"], x["classe"], x["acao"]) for x in r],
                          [("B", "parar", "bloquear"), ("A", "interesse", "responder")])
         self.assertEqual(srv.leads["B"]["status"], "respondeu")   # só sugere, não muda nada
+        srv.registrar(srv.leads["A"], "whatsapp", "Respondi pelo celular")   # já respondida: sai da lista
+        self.assertEqual([x["lead_id"] for x in self.req("GET", "/api/respostas", navegador=False)[1]], ["B"])
 
     def test_resumo(self):
         self.resposta("A", "Quanto custa?")
@@ -764,6 +766,50 @@ class RespostasEResumo(ServidorHTTP):
         self.assertIn("Bloquear 1 número", r["afazer"][0])
         self.assertTrue(any("Responder 1 lead" in x and "Lead A" in x for x in r["afazer"]))
         self.assertTrue(any("Aprovar 1 rascunho" in x for x in r["afazer"]))
+
+
+class Conversa(ServidorHTTP):
+    """O agente lê a conversa e prepara uma resposta; o envio continua sendo pela tela Aprovar."""
+
+    def setUp(self):
+        super().setUp()
+        t = time.time()
+        srv.leads["A"].update(status="respondeu", whatsapp="554891112222")   # sem o nono dígito
+        jid, alt = "999@lid", "5548991112222@s.whatsapp.net"
+        recentes = [rec("L3", False, jid, t - 60, "Quanto fica um site?", alt),
+                    rec("L2", True, jid, t - 600, "Segue o portfólio", alt),
+                    rec("L1", False, jid, t - 900, "Oi, pode mandar", alt),
+                    rec("Z1", False, "888@lid", t - 30, "outra conversa", "5511988887777@s.whatsapp.net")]
+        envio = srv.evolution_request
+        self.evolution(recentes=recentes)
+        falso = srv.evolution_request
+        srv.evolution_request = lambda m, p, b=None, timeout=15: envio(m, p, b, timeout) if p.startswith(
+            ("/message/sendText", "/instance")) else falso(m, p, b, timeout)
+
+    def test_le_a_conversa_inteira_em_ordem(self):
+        c, r = self.req("GET", "/api/leads/A/conversa", navegador=False)
+        self.assertEqual(c, 200)
+        self.assertEqual([(x["de"], x["texto"]) for x in r["mensagens"]],
+                         [("lead", "Oi, pode mandar"), ("voce", "Segue o portfólio"), ("lead", "Quanto fica um site?")])
+        self.assertEqual(self.req("GET", "/api/leads/X/conversa", navegador=False)[0], 404)
+
+    def test_rascunho_de_resposta(self):
+        srv.leads["B"]["status"] = "descartado"
+        _, r = self.req("POST", "/api/rascunhos", {"itens": [
+            {"lead_id": "A", "texto": "Fica a partir de R$600. Posso te explicar?", "tipo": "resposta"},
+            {"lead_id": "B", "texto": "Oi B", "tipo": "resposta"}]}, navegador=False)
+        self.assertEqual([x["tipo"] for x in r["criados"]], ["resposta"])
+        self.assertIn("Resposta só para leads", r["erros"][0]["erro"])
+        rid = r["criados"][0]["id"]
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True}, navegador=False)[0], 403)
+        c, _ = self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True})
+        self.assertEqual(c, 200)
+        m = next(iter(srv.mensagens.values()))
+        self.assertTrue(m["resposta"]); self.assertFalse(m["followup"])
+        self.assertEqual(srv.leads["A"]["status"], "respondeu")   # continuar a conversa não muda o funil
+        self.assertEqual(srv.leads["A"]["historico"][-1]["txt"], "Resposta enviada pela Evolution API")
+        self.assertEqual(self.req("GET", "/api/desempenho")[1]["total"]["enviadas"], 0)   # não é prospecção
+        self.assertEqual(self.req("GET", "/api/candidatos?tipo=resposta", navegador=False)[0], 400)
 
 
 class Backup(Base):

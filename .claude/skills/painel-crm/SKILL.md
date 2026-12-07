@@ -38,6 +38,8 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/inicio` | Resumo: total, com WhatsApp, sem site, contagem por status, contatos e novos na semana, top cidades e categorias, últimos eventos |
 | `GET /api/leads` | Todos os leads (sem o histórico, só `n_hist`) |
 | `GET /api/leads/{id}` | Um lead completo, com `historico` |
+| `GET /api/leads/{id}/conversa?n=40` | Últimas mensagens da conversa no WhatsApp conectado (`de`: `voce` ou `lead`, `t`, `texto`), da mais antiga para a mais nova. Inclui o que o usuário mandou pelo celular |
+| `POST /api/leads` | `{"nome", "whatsapp", "categoria"?, "cidade"?, "uf"?, "bairro"?, "obs"?}` cadastra um lead à mão |
 | `PATCH /api/leads/{id}` | `{"status": "...", "obs": "..."}` (qualquer um dos dois) |
 | `POST /api/leads/{id}/evento` | `{"tipo": "whatsapp\|ligacao\|email\|nota", "txt": "..."}` |
 | `POST /api/leads/lote` | `{"ids": [...], "status": "..."}` muda o status de vários |
@@ -49,7 +51,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `POST /api/buscas/{id}/cancelar` ou `/repetir` | Cancela ou refaz |
 | `DELETE /api/buscas/{id}` | Apaga a busca. Mantém leads já trabalhados, a menos que use `?leads=apagar` |
 | `GET /api/candidatos?tipo=primeiro\|followup&n=20` | Leads prontos para um rascunho, na ordem de prioridade, com `motivo`. Filtros opcionais: `cidade`, `sem_site=1`. Follow-up traz `primeira_mensagem` e `dias` |
-| `POST /api/rascunhos` | `{"itens": [{"lead_id", "texto", "tipo": "primeiro\|followup", "modelo"?, "motivo"?}]}` cria rascunhos. Devolve `criados` e `erros` por item |
+| `POST /api/rascunhos` | `{"itens": [{"lead_id", "texto", "tipo": "primeiro\|followup\|resposta", "modelo"?, "motivo"?}]}` cria rascunhos. Devolve `criados` e `erros` por item |
 | `POST /api/rascunhos/gerar` | `{"tipo", "n", "cidade"?, "sem_site"?}` cria rascunhos a partir dos modelos, alternando entre eles |
 | `GET /api/rascunhos` | Rascunhos pendentes (`?estado=todos` para todos). `invalido` traz o motivo se o lead mudou |
 | `PATCH /api/rascunhos/{id}` | `{"texto": "..."}` corrige um rascunho pendente |
@@ -108,10 +110,18 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 - Follow-up: uma linha retomando a primeira mensagem (`primeira_mensagem` do candidato), sem cobrar resposta.
 - Sem Evolution configurada, entregue o texto e o link `https://wa.me/<whatsapp>?text=<texto com URL encoding>` e pare aí.
 
+### 3b. Responder uma conversa ("veja a conversa com X e monte a resposta")
+
+1. Ache o lead (`GET /api/leads`, pelo nome) ou, se for novo, cadastre com `POST /api/leads` (só com o que o usuário informar).
+2. Leia a conversa: `GET /api/leads/{id}/conversa`. Se vier vazia, diga isso; não invente o que foi dito.
+3. Escreva a resposta à última mensagem dele: curta, no tom da conversa, respondendo o que foi perguntado. Não invente preço, prazo ou portfólio: se precisar de um dado que não está na conversa nem no lead, pergunte ao usuário antes.
+4. Crie o rascunho com `tipo: "resposta"` (aceito para leads em Novo, Contatado, Respondeu ou Reunião) e um `motivo` curto, por exemplo "Perguntou o preço".
+5. Diga ao usuário que a resposta está em Aprovar envios, no filtro **Resposta**, com a conversa visível acima do texto. Enviar a resposta não muda o status do funil; isso continua sendo decisão do usuário.
+
 ### 4. Começo do dia ("como está hoje?", "o que eu faço agora?")
 
 1. `GET /api/resumo` e responda em poucas linhas: enviados e quanto ainda cabe, respostas, e a lista `afazer` na ordem.
-2. Se houver respostas, `GET /api/respostas`. Para cada uma, mostre o nome, um trecho curto da resposta e a sugestão (`dica`). **Não mude status nem bloqueie sem o usuário aprovar**, exceto quando ele já pediu isso explicitamente. Pedido de parar (`classe: parar`) é prioridade: sugira bloquear hoje.
+2. Se houver respostas, `GET /api/respostas` (só traz quem falou depois do nosso último contato). Para cada uma, mostre o nome, um trecho curto da resposta e a sugestão (`dica`). **Não mude status nem bloqueie sem o usuário aprovar**, exceto quando ele já pediu isso explicitamente. Pedido de parar (`classe: parar`) é prioridade: sugira bloquear hoje.
 3. A classificação é por regras de texto e pode errar. Leia a resposta antes de repetir a sugestão; se discordar, diga o que você entendeu.
 4. Se o usuário quiser, ofereça montar a lista de hoje (fluxo 2).
 
