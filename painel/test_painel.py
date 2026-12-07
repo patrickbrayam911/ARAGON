@@ -17,7 +17,9 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "ARQ_RASC", "evolution_request")}
+        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "ARQ_RASC", "evolution_request", "avisar")}
+        self.avisos = []
+        srv.avisar = lambda titulo, texto: self.avisos.append(titulo)   # nada de aviso de verdade na área de trabalho
         srv.ARQ_MSGS, srv.ARQ_LEADS, srv.ARQ_CONFIG, srv.ARQ_BLOQ, srv.ARQ_RASC = (
             os.path.join(self.tmp, n) for n in ("m.json", "l.json", "c.json", "b.json", "r.json"))
         srv.leads.clear(); srv.mensagens.clear(); srv.whatsapp_envios_ativos.clear(); srv.bloqueados.clear()
@@ -93,6 +95,36 @@ class Mensagens(Base):
         self.assertTrue(m.get("optout"))
         self.assertEqual(srv.leads["L1"]["status"], "respondeu")
         self.assertEqual(srv.lista_mensagens()[0]["rotulo"], "respondida")
+
+    def test_resposta_automatica(self):
+        """Saudação do WhatsApp Business não conta como resposta; a de gente conta e avisa."""
+        alt, jid = "554891112222@s.whatsapp.net", "222222222222222@lid"
+        self.recentes[0] = rec("A1", False, jid, self.t0 + 3, "Clínica X agradece seu contato. Como podemos ajudar?", alt=alt)
+        srv.ciclo_mensagens(forcar=True)
+        l = srv.leads["L1"]
+        self.assertEqual(l["status"], "contatado")
+        self.assertTrue(l["historico"][-1]["txt"].startswith("Resposta automática"))
+        self.assertEqual((srv.respostas_para_tratar(), self.avisos), ([], []))
+        self.assertEqual(srv.desempenho()["total"]["respondidas"], 0)
+        self.assertNotEqual(srv.followup_bloqueio(l), "Este lead já respondeu.")   # segue elegível ao follow-up
+        self.recentes.insert(0, rec("H1", False, jid, self.t0 + 3600, "Pode mandar sim, quanto custa?", alt=alt))
+        srv.ciclo_mensagens(forcar=True)
+        self.assertEqual(l["status"], "respondeu")
+        self.assertEqual([r["resposta"] for r in srv.respostas_para_tratar()], ["Pode mandar sim, quanto custa?"])
+        self.assertEqual(self.avisos, ["Resposta de Lead L1"])
+        self.assertEqual(srv.followup_bloqueio(l), "O follow-up é só para leads em Contatado.")
+
+    def test_eh_automatica(self):
+        t = 1000
+        casos = [("Clínica X agradece seu contato. Como podemos ajudar?", 3, True),
+                 ("Olá! Seja bem-vindo à Barbearia Y", 7200, True),
+                 ("Estamos fora do horário de atendimento", 400, True),
+                 ("Oi", 2, True),                                   # segundos depois do envio: só máquina
+                 ("Para de me mandar mensagem", 2, False),          # pedido de parar sempre conta
+                 ("Agradecemos muito pela sua proposta, mas não precisamos", 15, False),
+                 ("Quem é?", 120, False)]
+        for texto, dt, esperado in casos:
+            self.assertEqual(srv.eh_automatica({"t": t + dt, "texto": texto}, t), esperado, texto)
 
     def test_segundo_ciclo_nao_duplica(self):
         srv.ciclo_mensagens(forcar=True)
@@ -756,6 +788,9 @@ class RespostasEResumo(ServidorHTTP):
         self.assertEqual(srv.leads["B"]["status"], "respondeu")   # só sugere, não muda nada
         srv.registrar(srv.leads["A"], "whatsapp", "Respondi pelo celular")   # já respondida: sai da lista
         self.assertEqual([x["lead_id"] for x in self.req("GET", "/api/respostas", navegador=False)[1]], ["B"])
+        self.resposta("E", "Posso pagar semana que vem?", status="fechado")   # cliente, conversa pelo painel
+        srv.mensagens["ME"]["resposta"] = True
+        self.assertIn("E", [x["lead_id"] for x in self.req("GET", "/api/respostas", navegador=False)[1]])
 
     def test_resumo(self):
         self.resposta("A", "Quanto custa?")

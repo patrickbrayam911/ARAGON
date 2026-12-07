@@ -15,7 +15,7 @@ guardando os últimos 30 dias.
 
     python3 painel/server.py
 """
-import csv, difflib, hashlib, io, json, os, re, socket, sys, threading, time, unicodedata
+import csv, difflib, hashlib, io, json, os, re, shutil, socket, subprocess, sys, threading, time, unicodedata
 import urllib.error, urllib.parse, urllib.request, uuid, webbrowser, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -744,6 +744,29 @@ OPTOUT_RE = re.compile(r"\b(pare|parar|para de|sair|remov\w*|descadastr\w*|nao (
 msgs_acordar = threading.Event()
 
 
+def avisar(titulo, texto):
+    """Aviso na área de trabalho (Linux: notify-send ou gdbus; macOS: osascript). Melhor esforço: se
+    não houver como avisar, segue em silêncio. PAINEL_AVISOS=0 no .env desliga."""
+    if os.environ.get("PAINEL_AVISOS", "1") == "0":
+        return
+    gv = lambda t: "'" + str(t).replace("\\", "\\\\").replace("'", "\\'") + "'"   # texto como string GVariant
+    if sys.platform.startswith("linux") and shutil.which("notify-send"):
+        cmd = ["notify-send", "-a", "ARAGON", "-i", "mail-message-new", titulo, texto]
+    elif sys.platform.startswith("linux") and shutil.which("gdbus"):   # já vem com o GNOME e o GLib
+        cmd = ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+               "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+               "ARAGON", "0", "mail-message-new", gv(titulo), gv(texto), "[]", "{}", "10000"]
+    elif sys.platform == "darwin" and shutil.which("osascript"):
+        cmd = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+               "-e", "end run", titulo, texto]
+    else:
+        return
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
 def salvar_mensagens():
     with lock:
         _grava(ARQ_MSGS, mensagens)
@@ -781,6 +804,42 @@ def _busca_evo(where=None, por_pagina=50):
 
 def eh_optout(texto):
     return bool(OPTOUT_RE.search(norm(texto)))
+
+
+# Resposta automática do WhatsApp Business (saudação, ausência): chega segundos depois do envio ou
+# tem as frases de sempre. Não conta como resposta, não muda o funil e não avisa. Pedido de parar
+# sempre conta como resposta de verdade.
+AUTO_SEG = 5
+AUTO_RE = re.compile(r"\b(agradece (o |seu |pelo )?(seu )?contato|como (podemos|posso) (te |lhe |the )?ajudar"
+                     r"|mensagem automatica|resposta automatica|(retornaremos|responderemos|retornamos) (em breve|o mais breve|assim que)"
+                     r"|nosso horario de atendimento|fora do (nosso )?horario|seja (muito )?bem[- ]?vind\w*"
+                     r"|obrigad\w* por entrar em contato|em breve (retornaremos|responderemos|um de nossos))")
+
+
+def eh_automatica(r, enviado_em):
+    """A resposta `r` ao envio feito em `enviado_em` é uma resposta automática?"""
+    texto = r.get("texto", "")
+    if eh_optout(texto):
+        return False
+    return -60 <= (r.get("t") or 0) - enviado_em <= AUTO_SEG or bool(AUTO_RE.search(norm(texto)))
+
+
+def respostas_lead(lid):
+    """Respostas do lead sem repetição (a mesma resposta pode aparecer em dois envios da mesma
+    conversa), da mais antiga para a mais nova, cada uma com `auto` e `dono` (o envio que ela
+    responde: o último feito antes dela). Chamar com o lock."""
+    ms = sorted((m for m in mensagens.values() if m["lead_id"] == lid), key=lambda m: m["enviado_em"])
+    vistas, out = set(), []
+    for m in ms:
+        for r in m.get("respostas") or []:
+            chave = r.get("id") or (r.get("t"), r.get("texto"))
+            if chave in vistas:
+                continue
+            vistas.add(chave)
+            antes = [x for x in ms if x["enviado_em"] - 60 <= (r.get("t") or 0)]
+            dono = antes[-1] if antes else m
+            out.append(r | {"auto": eh_automatica(r, dono["enviado_em"]), "dono": dono["id"]})
+    return sorted(out, key=lambda r: r.get("t") or 0)
 
 
 def _tel_jid(j):
@@ -967,14 +1026,25 @@ def aplicar_respostas(m, novas):
     """Respostas novas: registra no lead e move contatado → respondeu. Pedido de parar só vira sugestão."""
     l = leads.get(m["lead_id"])
     if not l:
-        return
+        return []
+    outras = {r.get("id") for x in mensagens.values() if x["lead_id"] == l["id"] and x["id"] != m["id"]
+              for r in x.get("respostas") or []}
+    auto = {r.get("id"): r["auto"] for r in respostas_lead(l["id"])}
+    reais = []
     for r in novas:
+        if r["id"] in outras:   # já registrada por outro envio da mesma conversa
+            continue
+        if auto.get(r["id"]):
+            registrar(l, "resposta", f"Resposta automática no WhatsApp: {r['texto'][:200]}")
+            continue
         registrar(l, "resposta", f"Respondeu no WhatsApp: {r['texto'][:200]}")
+        reais.append(r)
         if eh_optout(r["texto"]):
             m["optout"] = True
-    if l["status"] == "contatado":
+    if reais and l["status"] == "contatado":
         l["status"] = "respondeu"
         registrar(l, "status", "Status: Respondeu")
+    return reais
 
 
 def ciclo_mensagens(forcar=False):
@@ -1017,8 +1087,12 @@ def ciclo_mensagens(forcar=False):
             mensagens[mid] = m
             novas = [x for x in m["respostas"] if x["id"] not in antes]
             if novas:
-                aplicar_respostas(m, novas)
+                reais = aplicar_respostas(m, novas)
                 salvar_leads()
+                l = leads.get(m["lead_id"]) or {}
+                for r in reais:
+                    avisar(("Pediu para parar: " if eh_optout(r["texto"]) else "Resposta de ") + l.get("nome", "lead"),
+                           r["texto"][:180])
     salvar_mensagens()
 
 
@@ -1101,7 +1175,7 @@ def followup_bloqueio(l, agora=None):
         return "Este lead não recebeu a primeira mensagem pela fila."
     if any(m.get("followup") for m in ms):
         return "Este lead já recebeu o follow-up. Não insista."
-    if any(m.get("respostas") for m in ms):
+    if any(not r["auto"] for r in respostas_lead(l["id"])):   # resposta automática não conta
         return "Este lead já respondeu."
     if any(m.get("incerto") and not m.get("resolvido") for m in ms):
         return "O último envio para este lead ficou incerto. Resolva na aba Mensagens."
@@ -1510,18 +1584,21 @@ def respostas_para_tratar():
     """Leads em Respondeu (ou ainda em Contatado) com resposta pela fila, da mais recente para a mais antiga."""
     with lock:
         por_lead = {}
-        for m in mensagens.values():
-            for r in m.get("respostas") or []:
-                atual = por_lead.get(m["lead_id"])
-                if not atual or r["t"] > atual["t"]:
-                    por_lead[m["lead_id"]] = r
+        for lid in {m["lead_id"] for m in mensagens.values()}:
+            reais = [r for r in respostas_lead(lid) if not r["auto"]]
+            if reais:
+                por_lead[lid] = reais[-1]
+        em_conversa = {r["dono"] for r in por_lead.values() if (mensagens.get(r["dono"]) or {}).get("resposta")}
         enviado = {}   # último contato nosso por lead: pela fila ou registrado à mão (wa.me, celular)
         for m in mensagens.values():
             enviado[m["lead_id"]] = max(enviado.get(m["lead_id"], 0), m["enviado_em"])
         out = []
         for lid, r in por_lead.items():
             l = leads.get(lid)
-            if not l or l["status"] not in ("contatado", "respondeu") or lead_bloqueado(l):
+            if not l or lead_bloqueado(l):
+                continue
+            # Reunião e cliente (Fechado) só entram quando a conversa segue pelo painel (rascunho de resposta)
+            if l["status"] not in ("contatado", "respondeu") and not (l["status"] in ("reuniao", "fechado") and r["dono"] in em_conversa):
                 continue
             ultimo = max([enviado.get(lid, 0)] + [e["t"] for e in l.get("historico", []) if e["tipo"] == "whatsapp"])
             if ultimo > r["t"]:   # já respondemos depois da última mensagem dele
@@ -1543,7 +1620,8 @@ def resumo_dia(agora=None):
     env = estado_envio(agora)
     tratar = respostas_para_tratar()
     with lock:
-        respostas_hoje = sum(1 for m in mensagens.values() for r in m.get("respostas") or [] if _dia(r["t"]) == dia)
+        respostas_hoje = sum(1 for lid in {m["lead_id"] for m in mensagens.values()}
+                             for r in respostas_lead(lid) if not r["auto"] and _dia(r["t"]) == dia)
         incertos = sum(1 for m in mensagens.values() if m.get("incerto") and not m.get("resolvido"))
         pend = sum(1 for r in rascunhos.values() if r["estado"] == "pendente")
         b_hoje = [b for b in buscas.values() if _dia(b.get("concluido_em") or 0) == dia and b["estado"] == "concluida"]
@@ -1643,7 +1721,7 @@ def desempenho(dias=30, agora=None):
             dono = {m["id"]: [] for m in ms}
             for r in respostas.values():
                 antes = [m for m in ms if m["enviado_em"] - 60 <= (r.get("t") or 0)]
-                if antes:
+                if antes and not eh_automatica(r, antes[-1]["enviado_em"]):   # automática não é resposta
                     dono[antes[-1]["id"]].append(r)
             no_periodo = []
             for m in ms:

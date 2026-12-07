@@ -386,8 +386,19 @@ const TAM = {rapida:["Rápida","~20","2 min"], padrao:["Padrão","60–120","5�
 const ESTADO = {na_fila:"Na fila", rodando:"Rodando", concluida:"Concluída", erro:"Erro", cancelada:"Cancelada"};
 
 // ═════════════ estado global ═════════════
-const S = { leads:[], map:{}, buscas:[], config:null, municipios:[], nRasc:0 };
+const S = { leads:[], map:{}, buscas:[], config:null, municipios:[], nRasc:0, nResp:0, respVistas:null };
 async function carregaRasc(){ try{ S.nRasc = (await api("/api/rascunhos")).length; }catch{} }
+// Respostas para tratar: número no menu (Início) e na aba do navegador, e aviso quando chega uma nova.
+// Roda mesmo com a aba em segundo plano, para o título mostrar o número. Respostas automáticas não entram.
+const TITULO = document.title;
+async function carregaResp(){
+  let rs; try{ rs = await api("/api/respostas"); }catch{ return; }
+  const ids = rs.map(r => `${r.lead_id}:${r.t}`), novas = S.respVistas ? rs.filter((r,i) => !S.respVistas.includes(ids[i])) : [];
+  S.respVistas = ids; S.nResp = rs.length;
+  document.title = rs.length ? `(${rs.length}) ${TITULO}` : TITULO;
+  if(novas.length){ toast(novas.length===1 ? `Nova resposta: ${novas[0].nome}` : `${novas.length} respostas novas`);
+    if(rota().v==="inicio" && !leadAberto) VIEWS.inicio(); }
+}
 async function carregaLeads(){ try{ S.leads = await api("/api/leads"); S.map = Object.fromEntries(S.leads.map(l=>[l.id,l])); }catch{} }
 async function carregaBuscas(){
   const antes = Object.fromEntries(S.buscas.map(b=>[b.id,b.estado]));
@@ -410,6 +421,7 @@ function renderNav(){
     `<a href="#/${n[0]}" class="${v===n[0]?"on":""}">${ic(n[2])}${n[1]}
       ${n[0]==="buscas"&&ativas?`<span class="badge pulse">${ativas}</span>`:""}
       ${n[0]==="aprovar"&&S.nRasc?`<span class="badge">${fN(S.nRasc)}</span>`:""}
+      ${n[0]==="inicio"&&S.nResp?`<span class="badge pulse" title="Respostas para tratar">${fN(S.nResp)}</span>`:""}
       ${n[0]==="leads"&&S.leads.length?`<span class="badge" style="background:var(--side-2);color:var(--muted)">${fN(S.leads.length)}</span>`:""}</a>`).join("");
 }
 function crumbs(parts){ $("#crumbs").innerHTML = parts.map((p,i)=> i<parts.length-1 ? (p[1]?`<a href="${p[1]}">${esc(p[0])}</a>`:`<span>${esc(p[0])}</span>`)+`<span>/</span>` : `<b>${esc(p[0])}</b>`).join(""); }
@@ -1379,11 +1391,11 @@ async function tick(){
   else if(concluiu && (v==="leads" || v==="funil")) render();
 }
 (async () => {
-  await Promise.all([carregaBuscas(), carregaLeads(), status(), carregaRasc(), api("/api/config").then(c=>S.config=c).catch(()=>{})]);
+  await Promise.all([carregaBuscas(), carregaLeads(), status(), carregaRasc(), carregaResp(), api("/api/config").then(c=>S.config=c).catch(()=>{})]);
   render();
   setInterval(tick, 3000);
   setInterval(status, 15000);
-  setInterval(async () => { if(document.hidden) return; await carregaRasc(); renderNav(); }, 15000);
+  setInterval(async () => { await carregaResp(); if(!document.hidden) await carregaRasc(); renderNav(); }, 15000);
 })();
 </script>
 </body>

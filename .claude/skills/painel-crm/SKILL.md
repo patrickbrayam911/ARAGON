@@ -123,8 +123,8 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 ### 4. Começo do dia ("como está hoje?", "o que eu faço agora?")
 
 1. `GET /api/resumo` e responda em poucas linhas: enviados e quanto ainda cabe, respostas, e a lista `afazer` na ordem.
-2. Se houver respostas, `GET /api/respostas` (só traz quem falou depois do nosso último contato). Para cada uma, mostre o nome, um trecho curto da resposta e a sugestão (`dica`). **Não mude status nem bloqueie sem o usuário aprovar**, exceto quando ele já pediu isso explicitamente. Pedido de parar (`classe: parar`) é prioridade: sugira bloquear hoje.
-3. A classificação é por regras de texto e pode errar. Leia a resposta antes de repetir a sugestão; se discordar, diga o que você entendeu.
+2. Se houver respostas, `GET /api/respostas` (só traz quem falou depois do nosso último contato, sem as respostas automáticas do WhatsApp Business, e inclui clientes e reuniões quando a conversa segue por rascunho de resposta). Para cada uma, mostre o nome, um trecho curto da resposta e a sugestão (`dica`). **Não mude status nem bloqueie sem o usuário aprovar**, exceto quando ele já pediu isso explicitamente. Pedido de parar (`classe: parar`) é prioridade: sugira bloquear hoje.
+3. Resposta automática (saudação que chega segundos depois do envio ou com frases como "agradece seu contato", "como podemos ajudar") fica no histórico como "Resposta automática", não muda o funil, não conta no Desempenho e não impede o follow-up. A classificação é por regras de texto e pode errar. Leia a resposta antes de repetir a sugestão; se discordar, diga o que você entendeu.
 4. Se o usuário quiser, ofereça montar a lista de hoje (fluxo 2).
 
 ### 5. Buscas agendadas ("busque barbearias em Joinville toda segunda")
