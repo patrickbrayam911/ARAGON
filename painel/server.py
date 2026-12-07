@@ -861,6 +861,8 @@ def conversa_lead(l, n=40):
     with lock:
         lids = {j for m in mensagens.values() if m["lead_id"] == l["id"]
                 for j in (m.get("chat_lid"), m.get("chat_jid")) if "@lid" in str(j or "")}
+        if l.get("chat_lid"):   # vinculada à mão: o WhatsApp não informou o telefone desta conversa
+            lids.add(l["chat_lid"])
     recs = []
     for t in tels:   # na v2.3.8 a conversa fica sob um JID "@lid"; o telefone aparece em remoteJidAlt
         recs += _busca_evo({"key": {"remoteJid": f"{t}@s.whatsapp.net"}}, 100)
@@ -881,6 +883,57 @@ def conversa_lead(l, n=40):
                     "texto": _texto_evo(r)[:2000]})
     out.sort(key=lambda x: x["t"])
     return out[-max(1, min(200, n)):]
+
+
+LID_RE = re.compile(r"\d{5,25}@lid")
+
+
+def conversas_sem_numero(max_msgs=1000):
+    """Conversas "@lid" em que o WhatsApp não informou o telefone e que ainda não estão ligadas a
+    nenhum lead, da mais recente para a mais antiga, com uma prévia para o usuário reconhecer."""
+    inst = urllib.parse.quote(os.environ.get("EVOLUTION_INSTANCE", "aragon"))
+    por_jid = {}
+    for pagina in range(1, max_msgs // 250 + 1):
+        recs = _registros_evo(evolution_request("POST", f"/chat/findMessages/{inst}",
+                                                {"page": pagina, "offset": 250}, timeout=40))
+        for r in recs:
+            por_jid.setdefault(r["key"].get("remoteJid"), []).append(r)
+        if len(recs) < 250:
+            break
+    with lock:
+        ligadas = {l.get("chat_lid") for l in leads.values() if l.get("chat_lid")}
+        ligadas |= {j for m in mensagens.values() for j in (m.get("chat_lid"), m.get("chat_jid")) if j}
+    out = []
+    for jid, rs in por_jid.items():
+        if not LID_RE.fullmatch(str(jid or "")) or jid in ligadas or any(r["key"].get("remoteJidAlt") for r in rs):
+            continue
+        rs.sort(key=lambda r: r.get("messageTimestamp") or 0)
+        out.append({"jid": jid, "n": len(rs), "t": rs[-1].get("messageTimestamp") or 0,
+                    "previa": [{"de": "voce" if r["key"].get("fromMe") else "contato", "t": r.get("messageTimestamp") or 0,
+                                "texto": _texto_evo(r)[:200]} for r in rs[-4:]]})
+    return sorted(out, key=lambda c: -c["t"])
+
+
+def vincular_conversa(lid, chat_lid):
+    """Liga (ou desliga, com chat_lid vazio) uma conversa "@lid" a um lead. Devolve (código, corpo)."""
+    chat_lid = str(chat_lid or "").strip()
+    if chat_lid and not LID_RE.fullmatch(chat_lid):
+        return 400, {"erro": "Conversa inválida."}
+    with lock:
+        l = leads.get(lid)
+        if not l:
+            return 404, {"erro": "Lead não encontrado."}
+        outro = next((x for x in leads.values() if chat_lid and x.get("chat_lid") == chat_lid and x["id"] != lid), None)
+        if outro:
+            return 409, {"erro": f"Essa conversa já está ligada ao lead “{outro['nome']}”."}
+        if chat_lid:
+            l["chat_lid"] = chat_lid
+            registrar(l, "nota", "Conversa do WhatsApp vinculada ao lead")
+        else:
+            l.pop("chat_lid", None)
+            registrar(l, "nota", "Conversa do WhatsApp desvinculada")
+        salvar_leads()
+        return 200, l
 
 
 def importar_envios_antigos(recentes):
@@ -1860,6 +1913,11 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/leads":
             with lock:
                 return self._envia(200, [lead_publico(l) for l in leads.values()])
+        if path == "/api/conversas/sem-numero":
+            try:
+                return self._envia(200, conversas_sem_numero())
+            except RuntimeError as e:
+                return self._envia(502, {"erro": str(e)})
         m = re.fullmatch(r"/api/leads/([\w-]+)/conversa", path)
         if m:
             with lock:
@@ -1873,7 +1931,7 @@ class H(BaseHTTPRequestHandler):
                 n = 40
             try:
                 return self._envia(200, {"lead_id": l["id"], "nome": l["nome"], "status": l["status"],
-                                         "mensagens": conversa_lead(l, n)})
+                                         "vinculada": bool(l.get("chat_lid")), "mensagens": conversa_lead(l, n)})
             except RuntimeError as e:
                 return self._envia(502, {"erro": str(e)})
         m = re.fullmatch(r"/api/leads/([\w-]+)", path)
@@ -2002,6 +2060,9 @@ class H(BaseHTTPRequestHandler):
                     fila_cond.notify()
             salvar_busca(b)
             return self._envia(200, resumo_busca(b))
+        m = re.fullmatch(r"/api/leads/([\w-]+)/conversa", path)
+        if m:   # vincular à mão a conversa cujo telefone o WhatsApp não informou
+            return self._envia(*vincular_conversa(m.group(1), self._corpo().get("chat_lid")))
         m = re.fullmatch(r"/api/leads/([\w-]+)/evento", path)
         if m and m.group(1) in leads:
             d, l = self._corpo(), leads[m.group(1)]

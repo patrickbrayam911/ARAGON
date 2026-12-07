@@ -39,6 +39,8 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/leads` | Todos os leads (sem o histórico, só `n_hist`) |
 | `GET /api/leads/{id}` | Um lead completo, com `historico` |
 | `GET /api/leads/{id}/conversa?n=40` | Últimas mensagens da conversa no WhatsApp conectado (`de`: `voce` ou `lead`, `t`, `texto`), da mais antiga para a mais nova. Inclui o que o usuário mandou pelo celular |
+| `GET /api/conversas/sem-numero` | Conversas em que o WhatsApp não informou o telefone e que não estão ligadas a nenhum lead, com `jid` e `previa` |
+| `POST /api/leads/{id}/conversa` | `{"chat_lid": "...@lid"}` liga essa conversa ao lead (`""` desliga). Só com confirmação do usuário |
 | `POST /api/leads` | `{"nome", "whatsapp", "categoria"?, "cidade"?, "uf"?, "bairro"?, "obs"?}` cadastra um lead à mão |
 | `PATCH /api/leads/{id}` | `{"status": "...", "obs": "..."}` (qualquer um dos dois) |
 | `POST /api/leads/{id}/evento` | `{"tipo": "whatsapp\|ligacao\|email\|nota", "txt": "..."}` |
@@ -113,7 +115,7 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 ### 3b. Responder uma conversa ("veja a conversa com X e monte a resposta")
 
 1. Ache o lead (`GET /api/leads`, pelo nome) ou, se for novo, cadastre com `POST /api/leads` (só com o que o usuário informar).
-2. Leia a conversa: `GET /api/leads/{id}/conversa`. Se vier vazia, diga isso; não invente o que foi dito.
+2. Leia a conversa: `GET /api/leads/{id}/conversa`. Se vier vazia, o WhatsApp pode ter guardado a conversa sem o telefone: procure em `GET /api/conversas/sem-numero` pela prévia, mostre ao usuário a que parece ser (data e um trecho curto) e só vincule (`POST /api/leads/{id}/conversa`) depois que ele confirmar. Na dúvida, peça para ele escolher na ficha do lead (**Ver conversa → Escolher a conversa**). Nunca invente o que foi dito.
 3. Escreva a resposta à última mensagem dele: curta, no tom da conversa, respondendo o que foi perguntado. Não invente preço, prazo ou portfólio: se precisar de um dado que não está na conversa nem no lead, pergunte ao usuário antes.
 4. Crie o rascunho com `tipo: "resposta"` (aceito para leads em Novo, Contatado, Respondeu ou Reunião) e um `motivo` curto, por exemplo "Perguntou o preço".
 5. Diga ao usuário que a resposta está em Aprovar envios, no filtro **Resposta**, com a conversa visível acima do texto. Enviar a resposta não muda o status do funil; isso continua sendo decisão do usuário.

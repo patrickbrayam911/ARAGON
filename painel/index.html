@@ -780,6 +780,10 @@ function tabelaLeads(el, fonte, chave, comAcoesTopo){
 
 // ═════════════ FICHA DO LEAD (gaveta lateral) ═════════════
 let leadAberto = null;
+// Mensagens de uma conversa do WhatsApp (as suas à direita).
+const fHora = t => new Date(t*1000).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+const htmlConversa = (ms, quem="Lead") => ms.map(x =>
+  `<div style="margin:4px 0;${x.de==="voce"?"text-align:right":""}"><span class="xs muted">${x.de==="voce"?"Você":quem} · ${fHora(x.t)}</span><div style="white-space:pre-wrap">${esc(x.texto)}</div></div>`).join("");
 async function abreLead(id){
   let l; try{ l = await api(`/api/leads/${encodeURIComponent(id)}`); }catch{ return toast("Lead não encontrado"); }
   leadAberto = l; desenhaLead(); $("#drawer").classList.add("on"); $("#ov").classList.add("on");
@@ -830,6 +834,8 @@ function desenhaLead(){
         <dt>Cidade</dt><dd>${esc([l.cidade,l.uf].filter(Boolean).join(" - ")||"—")}${l.cep?` · CEP ${esc(l.cep)}`:""}</dd>
         <dt>Origem</dt><dd>${(l.buscas||[]).map(bid=>{ const b=S.buscas.find(x=>x.id===bid); return b?`<a href="#/buscas/${bid}">${esc(b.parametros.nichos.join(", "))}</a>`:""; }).filter(Boolean).join(", ")||esc(l.nicho||"—")}</dd>
       </dl>
+      ${l.whatsapp?`<div class="sec-t">Conversa no WhatsApp</div>
+      <div id="cvBox" class="sm"><button class="btn sm" id="cvVer">${ic("msg")}Ver conversa</button></div>`:""}
       <div class="sec-t">Anotações e histórico</div>
       <textarea class="in" id="nota" rows="2" placeholder="Ex.: falei com a recepcionista, retornar na segunda…"></textarea>
       <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn sm pri" id="bNota">${ic("note")}Adicionar anotação</button></div>
@@ -837,6 +843,7 @@ function desenhaLead(){
     </div>`;
   $("#drX").onclick = fechaLead;
   $("#drEdit").onclick = editaLead;
+  $("#cvVer") && ($("#cvVer").onclick = () => verConversa(l));
   $("#bqBtn") && ($("#bqBtn").onclick = () => {
     $("#bqBox").innerHTML = `<label class="lbl" for="bqMot" style="margin-top:0">Motivo do bloqueio</label>
       <input class="in" id="bqMot" maxlength="300" value="Pediu para não receber mensagens">
@@ -862,6 +869,43 @@ function desenhaLead(){
     leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}`,{method:"PATCH",body:{status:st}}); upsertLead(leadAberto); desenhaLead(); toast(`→ ${NOME_ST[st]}`); };
   $("#bNota").onclick = async () => { const t=$("#nota").value.trim(); if(!t) return;
     leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}/evento`,{method:"POST",body:{tipo:"nota",txt:t}}); upsertLead(leadAberto); desenhaLead(); toast("Anotação salva"); };
+}
+// Conversa do lead no WhatsApp conectado. Quando o WhatsApp não informa o telefone da conversa,
+// o usuário escolhe qual é numa lista com prévia (uma vez só) e ela fica vinculada ao lead.
+async function verConversa(l){
+  const box = $("#cvBox"); if(!box) return;
+  box.innerHTML = `<span class="muted">Carregando a conversa…</span>`;
+  let c; try{ c = await api(`/api/leads/${encodeURIComponent(l.id)}/conversa?n=15`); }
+  catch(err){ box.innerHTML = `<span class="muted">Não consegui ler a conversa: ${esc(err.message)}</span>`; return; }
+  if(leadAberto?.id!==l.id) return;
+  box.innerHTML = c.mensagens.length
+    ? `<div style="padding:10px 12px;border:1px solid var(--line);border-radius:8px;max-height:300px;overflow:auto">${htmlConversa(c.mensagens)}</div>
+       ${c.vinculada?`<div class="xs muted" style="margin-top:6px">Conversa vinculada à mão. <a href="#" id="cvDesv">Não é esta? Desvincular</a></div>`:""}`
+    : `<div class="muted" style="margin-bottom:8px">Não encontrei a conversa pelo número. Isso acontece quando o WhatsApp guarda a conversa sem o telefone.</div>
+       <button class="btn sm" id="cvEsc">Escolher a conversa</button>`;
+  $("#cvDesv") && ($("#cvDesv").onclick = async e => { e.preventDefault();
+    try{ leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}/conversa`,{method:"POST",body:{chat_lid:""}}); upsertLead(leadAberto); verConversa(leadAberto); toast("Conversa desvinculada"); }
+    catch(err){ toast(err.message); } });
+  $("#cvEsc") && ($("#cvEsc").onclick = () => escolheConversa(l));
+}
+async function escolheConversa(l){
+  const box = $("#cvBox"); if(!box) return;
+  box.innerHTML = `<span class="muted">Procurando conversas sem número…</span>`;
+  let cs; try{ cs = await api("/api/conversas/sem-numero"); }
+  catch(err){ box.innerHTML = `<span class="muted">Não consegui listar as conversas: ${esc(err.message)}</span>`; return; }
+  if(leadAberto?.id!==l.id) return;
+  box.innerHTML = `<div class="muted" style="margin-bottom:8px">Qual destas é a conversa com <b>${esc(l.nome)}</b>? Escolha pelas últimas mensagens.</div>
+    ${cs.length?cs.slice(0,30).map(c=>`<div style="padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px">
+      ${htmlConversa(c.previa,"Contato")}
+      <div class="row" style="justify-content:space-between;margin-top:6px"><span class="xs muted">${fN(c.n)} mensagens</span><button class="btn sm pri" data-jid="${esc(c.jid)}">É esta conversa</button></div></div>`).join("")
+      :`<div class="muted">Nenhuma conversa sem número encontrada.</div>`}
+    <button class="btn sm" id="cvVolta">Cancelar</button>`;
+  $("#cvVolta").onclick = () => verConversa(l);
+  $$("[data-jid]", box).forEach(b => b.onclick = async () => {
+    try{ leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}/conversa`,{method:"POST",body:{chat_lid:b.dataset.jid}});
+      upsertLead(leadAberto); toast("Conversa vinculada"); verConversa(leadAberto); }
+    catch(err){ toast(err.message); }
+  });
 }
 // Edição manual dos dados. Campos editados aqui não são sobrescritos por buscas futuras.
 const CAMPOS_ED = [["nome","Nome *",200],["categoria","Categoria",120],["whatsapp","WhatsApp com DDD",30],["email","E-mail",300],
@@ -1106,9 +1150,8 @@ VIEWS.aprovar = async () => {
   if(!r) return;
   if(r.tipo==="resposta") api(`/api/leads/${encodeURIComponent(r.lead_id)}/conversa?n=12`).then(c => {
     const el = $("#apConversa"); if(!el) return;
-    el.innerHTML = `<div class="xs muted" style="margin-bottom:6px">Últimas mensagens da conversa</div>` + (c.mensagens.length ? c.mensagens.map(x =>
-      `<div style="margin:4px 0;${x.de==="voce"?"text-align:right":""}"><span class="xs muted">${x.de==="voce"?"Você":"Lead"} · ${new Date(x.t*1000).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</span><div style="white-space:pre-wrap">${esc(x.texto)}</div></div>`).join("")
-      : `<span class="muted">Nenhuma mensagem encontrada no WhatsApp conectado.</span>`);
+    el.innerHTML = `<div class="xs muted" style="margin-bottom:6px">Últimas mensagens da conversa</div>` + (c.mensagens.length ? htmlConversa(c.mensagens)
+      : `<span class="muted">Nenhuma mensagem encontrada no WhatsApp conectado. Abra o lead e use <b>Ver conversa → Escolher a conversa</b>.</span>`);
   }).catch(err => { const el = $("#apConversa"); if(el) el.innerHTML = `<span class="muted">Não consegui ler a conversa: ${esc(err.message)}</span>`; });
   const btn = $("#apEnv");
   const atualiza = () => {

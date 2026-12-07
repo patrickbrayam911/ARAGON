@@ -811,6 +811,25 @@ class Conversa(ServidorHTTP):
         self.assertEqual(self.req("GET", "/api/desempenho")[1]["total"]["enviadas"], 0)   # não é prospecção
         self.assertEqual(self.req("GET", "/api/candidatos?tipo=resposta", navegador=False)[0], 400)
 
+    def test_vincular_conversa_sem_numero(self):
+        t = time.time()
+        srv.leads["B"]["whatsapp"] = "5541999990000"
+        sem = [rec("S2", False, "20928097777@lid", t - 100, "Posso pagar dia 30?"), rec("S1", True, "20928097777@lid", t - 200, "Segue o Pix")]
+        self.evolution(recentes=sem + [rec("Z1", False, "888@lid", t - 30, "tem telefone", "5511988887777@s.whatsapp.net")])
+        self.assertEqual(self.req("GET", "/api/leads/B/conversa", navegador=False)[1]["mensagens"], [])
+        _, cs = self.req("GET", "/api/conversas/sem-numero", navegador=False)
+        self.assertEqual([(c["jid"], c["n"], c["previa"][-1]["texto"]) for c in cs], [("20928097777@lid", 2, "Posso pagar dia 30?")])
+        self.assertEqual(self.req("POST", "/api/leads/B/conversa", {"chat_lid": "x"}, navegador=False)[0], 400)
+        c, l = self.req("POST", "/api/leads/B/conversa", {"chat_lid": "20928097777@lid"}, navegador=False)
+        self.assertEqual((c, l["chat_lid"]), (200, "20928097777@lid"))
+        _, r = self.req("GET", "/api/leads/B/conversa", navegador=False)
+        self.assertTrue(r["vinculada"])
+        self.assertEqual([x["texto"] for x in r["mensagens"]], ["Segue o Pix", "Posso pagar dia 30?"])
+        self.assertEqual(self.req("GET", "/api/conversas/sem-numero", navegador=False)[1], [])   # já vinculada
+        self.assertEqual(self.req("POST", "/api/leads/C/conversa", {"chat_lid": "20928097777@lid"}, navegador=False)[0], 409)
+        self.req("POST", "/api/leads/B/conversa", {"chat_lid": ""}, navegador=False)
+        self.assertNotIn("chat_lid", srv.leads["B"])
+
 
 class Backup(Base):
     def setUp(self):

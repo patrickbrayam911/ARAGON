@@ -95,6 +95,8 @@ Acima do rascunho, os filtros **Todos**, **Primeiro contato**, **Follow-up** e *
 
 **Responder uma conversa com ajuda do agente:** peça "veja a conversa com [nome do lead] e monte a resposta" (se o lead ainda não estiver no painel, cadastre antes em Leads ou peça ao agente). O agente lê a conversa no WhatsApp conectado, inclusive o que você mandou pelo celular, e deixa um rascunho do tipo **Resposta**. Na tela Aprovar envios, a conversa aparece acima do texto para você conferir antes de aprovar. Responder não muda o status do lead.
 
+**Ver a conversa de um lead:** na ficha do lead, clique em **Ver conversa**. Se aparecer "Não encontrei a conversa pelo número", o WhatsApp guardou essa conversa sem o telefone (acontece com alguns contatos). Clique em **Escolher a conversa**, reconheça a certa pelas últimas mensagens e clique em **É esta conversa**. Isso é feito uma vez só; se errar, use **Desvincular**.
+
 ### No fim do dia (ou na sexta): 5 minutos
 
 7. Olhe **Mensagens**: quantas foram entregues, lidas e respondidas.
