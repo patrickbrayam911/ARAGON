@@ -910,6 +910,19 @@ class Clientes(ServidorHTTP):
         self.assertEqual(self.req("DELETE", f"/api/projetos/{pr['id']}", navegador=False)[0], 200)
         self.assertEqual(self.req("GET", "/api/clientes", navegador=False)[1]["clientes"], [])
 
+    def test_pagamento_parcial(self):
+        srv.leads["A"]["status"] = "fechado"
+        _, pr = self.req("POST", "/api/leads/A/projetos", {"descricao": "Site", "valor": 700, "parcelas": 1,
+                                                           "primeiro_vencimento": "2020-11-30"}, navegador=False)
+        url = f"/api/projetos/{pr['id']}/parcelas/1/pagar"
+        self.assertEqual(self.req("POST", url, {"valor": "800,00"}, navegador=False)[0], 400)
+        c, pr = self.req("POST", url, {"valor": "400,00", "pago_em": "2026-12-08"}, navegador=False)
+        self.assertEqual([(p["n"], p["valor"], p["vencimento"], p["pago_em"]) for p in pr["parcelas"]],
+                         [(1, 40000, "2020-11-30", "2026-12-08"), (2, 30000, "2020-11-30", None)])
+        self.assertEqual((c, pr["pago"], pr["em_aberto"], pr["atrasado"]), (200, 40000, 30000, 30000))
+        self.assertEqual(self.req("POST", url, {"valor": 100}, navegador=False)[0], 400)   # parcela 1 já paga
+        self.assertIn("falta R$ 300,00", srv.leads["A"]["historico"][-1]["txt"])
+
     def test_validacoes(self):
         base = {"descricao": "Site", "valor": 700, "parcelas": 1, "primeiro_vencimento": "2099-01-01"}
         for mudanca, erro in (({"valor": "x"}, "Valor"), ({"parcelas": 0}, "Parcelas"), ({"parcelas": 25}, "Parcelas"),

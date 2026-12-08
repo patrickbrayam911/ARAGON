@@ -1741,12 +1741,36 @@ def criar_projeto(lid, d):
         return 201, projeto_publico(pr)
 
 
-def pagar_parcela(pid, n, pago_em=None, desfazer=False):
+def pagar_parcela(pid, n, pago_em=None, desfazer=False, valor=None):
+    """Marca a parcela como paga. Com `valor` menor que o da parcela (pagamento parcial), ela se divide:
+    a parte paga fica registrada e o restante vira uma parcela em aberto com o mesmo vencimento."""
+    parcial = None
+    if valor not in (None, "") and not desfazer:
+        parcial = _centavos(valor)
+        if parcial is None:
+            return 400, {"erro": "Valor pago inválido."}
     with lock:
         l, pr = achar_projeto(pid)
         p = next((x for x in (pr or {}).get("parcelas", []) if x["n"] == n), None)
         if not p:
             return 404, {"erro": "Parcela não encontrada."}
+        if parcial is not None:
+            if p["pago_em"]:
+                return 400, {"erro": "Essa parcela já está paga."}
+            if parcial > p["valor"]:
+                return 400, {"erro": f"O valor pago passa o da parcela ({fmt_reais(p['valor'])})."}
+            if parcial < p["valor"]:
+                data, erro = _data(pago_em or _hoje(), "data do pagamento")
+                if erro:
+                    return 400, {"erro": erro}
+                resto = {"valor": p["valor"] - parcial, "vencimento": p["vencimento"], "pago_em": None}
+                p["valor"], p["pago_em"] = parcial, data
+                pr["parcelas"].insert(pr["parcelas"].index(p) + 1, resto)
+                _numera(pr)
+                registrar(l, "nota", f"Recebido em parte: {fmt_reais(parcial)} de {pr['descricao']} em "
+                          f"{datetime.date.fromisoformat(data).strftime('%d/%m/%Y')}; falta {fmt_reais(resto['valor'])}")
+                salvar_leads()
+                return 200, projeto_publico(pr)
         rot = f"parcela {n}/{len(pr['parcelas'])} de {pr['descricao']} ({fmt_reais(p['valor'])})"
         if desfazer:
             p["pago_em"] = None
@@ -2410,7 +2434,8 @@ class H(BaseHTTPRequestHandler):
             return self._envia(*criar_projeto(m.group(1), self._corpo()))
         m = re.fullmatch(r"/api/projetos/([0-9a-f]{10})/parcelas/(\d{1,2})/(pagar|desfazer)", path)
         if m:
-            return self._envia(*pagar_parcela(m.group(1), int(m.group(2)), self._corpo().get("pago_em"), m.group(3) == "desfazer"))
+            return self._envia(*pagar_parcela(m.group(1), int(m.group(2)), (c := self._corpo()).get("pago_em"),
+                                                     m.group(3) == "desfazer", c.get("valor")))
         m = re.fullmatch(r"/api/projetos/([0-9a-f]{10})/(reparcelar|lembrete)", path)
         if m:
             return self._envia(*(reparcelar(m.group(1), self._corpo()) if m.group(2) == "reparcelar" else lembrete_pagamento(m.group(1))))
