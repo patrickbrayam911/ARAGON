@@ -504,7 +504,8 @@ MOTOR_CONSULTA = 5          # s entre consultas ao status do job
 MOTOR_CSV_A_CADA = 30       # s entre downloads do CSV parcial enquanto o job roda
 MOTOR_SEM_PROGRESSO = 360   # s sem linha nova com o job em "working": o motor parou
 MOTOR_PENDENTE_MAX = 300    # s com o job em "pending": a fila do motor travou
-REINICIE_MOTOR = "Antes da próxima busca, reinicie o motor: docker restart gmaps-scraper"
+MOTOR_CONTAINER = os.environ.get("MOTOR_CONTAINER", "gmaps-scraper")   # container_name do docker-compose.yml
+MOTOR_VOLTA_MAX = 120       # s esperando a API do motor responder depois do restart
 
 def baixar_csv(jid):
     """Linhas que o motor já gravou para o job (parcial enquanto ele roda). [] se ainda não há arquivo."""
@@ -514,7 +515,30 @@ def baixar_csv(jid):
         return []
     return list(csv.DictReader(io.StringIO(raw.decode("utf-8", "replace"))))
 
-def rodar_job(b, corpo, rotulo):
+def reiniciar_motor(b):
+    """`docker restart` no container do motor e espera a API voltar. Roda no trabalhador da fila,
+    então nenhuma outra busca está usando o motor. Devolve True se ele voltou."""
+    atualizar(b, etapa="O motor travou: reiniciando…")
+    try:
+        r = subprocess.run(["docker", "restart", MOTOR_CONTAINER], capture_output=True, timeout=90)
+        if r.returncode != 0:
+            return False
+    except (OSError, subprocess.SubprocessError):
+        return False
+    inicio = time.time()
+    while time.time() - inicio < MOTOR_VOLTA_MAX:
+        try:
+            kit.req("GET", "/api/v1/jobs")
+            return True
+        except Exception:
+            time.sleep(3)
+    return False
+
+def depois_do_restart(ok):
+    return ("Reiniciei o motor automaticamente." if ok else
+            f"Não consegui reiniciar o motor sozinho; antes da próxima busca rode: docker restart {MOTOR_CONTAINER}.")
+
+def rodar_job(b, corpo, rotulo, tentativa=1):
     _, raw = kit.req("POST", "/api/v1/jobs", corpo)
     jid = json.loads(raw).get("id")
     if not jid:
@@ -538,9 +562,20 @@ def rodar_job(b, corpo, rotulo):
             raise RuntimeError("O Google recusou a busca (possível bloqueio temporário). Espere alguns minutos.")
         if st == "pending":
             if agora - inicio > MOTOR_PENDENTE_MAX:
-                raise RuntimeError("O motor não começou a busca: a fila dele travou, provavelmente numa busca "
-                                   "anterior que parou no meio. Reinicie o motor (docker restart gmaps-scraper) "
-                                   "e clique em Repetir.")
+                # a fila do motor travou (job anterior preso em "working"): reinicia e tenta uma vez de novo
+                with lock:
+                    b["jobs_motor"].remove(jid)
+                try:
+                    kit.req("DELETE", f"/api/v1/jobs/{jid}")
+                except Exception:
+                    pass
+                ok = reiniciar_motor(b)
+                if ok and tentativa == 1:
+                    with lock:
+                        b["avisos"].append("A fila do motor estava travada; reiniciei o motor e refiz a busca.")
+                    return rodar_job(b, corpo, rotulo, tentativa=2)
+                raise RuntimeError("O motor não começou a busca: a fila dele travou. " + depois_do_restart(ok)
+                                   + " Depois clique em Repetir.")
         else:
             if trabalhando_desde is None:
                 trabalhando_desde = ultima_linha = agora
@@ -553,11 +588,13 @@ def rodar_job(b, corpo, rotulo):
             parou = agora - ultima_linha > MOTOR_SEM_PROGRESSO
             if parou or agora - inicio > corpo["max_time"] + 300:
                 linhas = baixar_csv(jid)
+                ok = reiniciar_motor(b)   # o job fica preso em "working" e seguraria a próxima busca
                 if not linhas:
-                    raise RuntimeError("O motor parou sem trazer resultados. " + REINICIE_MOTOR + " e clique em Repetir.")
+                    raise RuntimeError("O motor parou sem trazer resultados. " + depois_do_restart(ok)
+                                       + " Clique em Repetir.")
                 with lock:
                     b["avisos"].append(f"O motor parou no meio da busca; aproveitei os {len(linhas)} resultados "
-                                       f"que ele já tinha coletado. {REINICIE_MOTOR}.")
+                                       f"que ele já tinha coletado. {depois_do_restart(ok)}")
                 return linhas
         time.sleep(MOTOR_CONSULTA)
 

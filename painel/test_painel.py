@@ -452,7 +452,8 @@ class FiltroSemSite(Base):
 
 
 class MotorTravado(Base):
-    """O motor desiste por inatividade e deixa o job em "working": o painel fica com o CSV parcial."""
+    """O motor desiste por inatividade e deixa o job em "working": o painel fica com o CSV parcial
+    e reinicia o motor (docker simulado)."""
 
     class Relogio:
         def __init__(self):
@@ -465,53 +466,81 @@ class MotorTravado(Base):
     def setUp(self):
         super().setUp()
         self._orig.update(req=srv.kit.req, time=srv.time)
+        self._run = srv.subprocess.run
         self.relogio = srv.time = self.Relogio()
+        self.docker, self.docker_ok = [], True
+        def run(cmd, **kw):
+            self.docker.append(cmd)
+            return type("R", (), {"returncode": 0 if self.docker_ok else 1})()
+        srv.subprocess.run = run
 
     def tearDown(self):
         srv.kit.req = self._orig.pop("req")
+        srv.subprocess.run = self._run
         super().tearDown()
 
     def motor(self, status, linhas):
-        """status(t) e linhas(t) dizem o estado do job no instante t (s desde a criação)."""
-        t0 = self.relogio.t
+        """status(t, job) e linhas(t) dizem o estado do job no instante t (s desde a criação do 1º job)."""
+        t0, self.jobs = self.relogio.t, []
 
         def req(method, path, body=None):
             t = self.relogio.t - t0
             if method == "POST":
-                return 201, b'{"id": "J1"}'
+                self.jobs.append(f"J{len(self.jobs) + 1}")
+                return 201, json.dumps({"id": self.jobs[-1]}).encode()
+            if method == "DELETE" or path == "/api/v1/jobs":
+                return 200, b"[]"
             if path.endswith("/download"):
                 csv_ = "title,place_id\n" + "".join(f"Escritorio {i},p{i}\n" for i in range(linhas(t)))
                 return 200, csv_.encode()
-            return 200, json.dumps({"Status": status(t)}).encode()
+            return 200, json.dumps({"Status": status(t, path.split("/")[4])}).encode()
         srv.kit.req = req
 
     def roda(self):
         b = {"id": "b1", "avisos": [], "jobs_motor": [], "parcial": 0}
         return b, srv.rodar_job(b, {"max_time": 900}, "Buscando")
 
-    def test_parado_aproveita_o_parcial(self):
-        self.motor(lambda t: "working", lambda t: min(int(t // 20), 17))   # para de crescer em 17
+    def test_parado_aproveita_o_parcial_e_reinicia(self):
+        self.motor(lambda t, j: "working", lambda t: min(int(t // 20), 17))   # para de crescer em 17
         b, linhas = self.roda()
         self.assertEqual(len(linhas), 17)
         self.assertEqual(b["parcial"], 17)
-        self.assertTrue(any("aproveitei os 17" in a and "docker restart" in a for a in b["avisos"]))
+        self.assertTrue(any("aproveitei os 17" in a and "Reiniciei o motor" in a for a in b["avisos"]))
+        self.assertEqual(self.docker, [["docker", "restart", "gmaps-scraper"]])
         self.assertLess(self.relogio.t - 1_000_000, 900)   # não espera o tempo máximo inteiro
 
     def test_parado_sem_nada_vira_erro(self):
-        self.motor(lambda t: "working", lambda t: 0)
-        with self.assertRaisesRegex(RuntimeError, "sem trazer resultados"):
+        self.motor(lambda t, j: "working", lambda t: 0)
+        with self.assertRaisesRegex(RuntimeError, "sem trazer resultados. Reiniciei"):
             self.roda()
 
+    def test_docker_falha_pede_restart_manual(self):
+        self.docker_ok = False
+        self.motor(lambda t, j: "working", lambda t: 5)
+        b, linhas = self.roda()
+        self.assertEqual(len(linhas), 5)
+        self.assertTrue(any("Não consegui reiniciar" in a and "docker restart" in a for a in b["avisos"]))
+
     def test_busca_lenta_que_avanca_nao_e_cortada(self):
-        self.motor(lambda t: "ok" if t > 1000 else "working", lambda t: int(t // 300))   # 1 linha a cada 5 min
+        self.motor(lambda t, j: "ok" if t > 1000 else "working", lambda t: int(t // 300))   # 1 linha a cada 5 min
         b, linhas = self.roda()
         self.assertEqual(len(linhas), 3)
         self.assertEqual(b["avisos"], [])
+        self.assertEqual(self.docker, [])
 
-    def test_fila_do_motor_travada(self):
-        self.motor(lambda t: "pending", lambda t: 0)
+    def test_fila_travada_reinicia_e_refaz_uma_vez(self):
+        self.motor(lambda t, j: "pending" if j == "J1" else "ok", lambda t: 4)
+        b, linhas = self.roda()
+        self.assertEqual(len(linhas), 4)
+        self.assertEqual(b["jobs_motor"], ["J2"])
+        self.assertEqual(len(self.docker), 1)
+        self.assertTrue(any("refiz a busca" in a for a in b["avisos"]))
+
+    def test_fila_travada_de_novo_vira_erro(self):
+        self.motor(lambda t, j: "pending", lambda t: 0)
         with self.assertRaisesRegex(RuntimeError, "fila dele travou"):
             self.roda()
+        self.assertEqual(len(self.docker), 2)
 
     def test_recuperar_junta_jobs_sem_ir_ao_google(self):
         chamadas = []
@@ -535,7 +564,7 @@ class MotorTravado(Base):
         self.assertTrue(any("Recuperado do motor: 4" in a for a in b["avisos"]))
 
     def test_concluida_normal(self):
-        self.motor(lambda t: "ok" if t > 60 else "working", lambda t: 5)
+        self.motor(lambda t, j: "ok" if t > 60 else "working", lambda t: 5)
         b, linhas = self.roda()
         self.assertEqual(len(linhas), 5)
         self.assertEqual(b["avisos"], [])
