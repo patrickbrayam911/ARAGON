@@ -451,6 +451,96 @@ class FiltroSemSite(Base):
         super().tearDown()
 
 
+class MotorTravado(Base):
+    """O motor desiste por inatividade e deixa o job em "working": o painel fica com o CSV parcial."""
+
+    class Relogio:
+        def __init__(self):
+            self.t = 1_000_000.0
+        def time(self):
+            return self.t
+        def sleep(self, s):
+            self.t += s
+
+    def setUp(self):
+        super().setUp()
+        self._orig.update(req=srv.kit.req, time=srv.time)
+        self.relogio = srv.time = self.Relogio()
+
+    def tearDown(self):
+        srv.kit.req = self._orig.pop("req")
+        super().tearDown()
+
+    def motor(self, status, linhas):
+        """status(t) e linhas(t) dizem o estado do job no instante t (s desde a criação)."""
+        t0 = self.relogio.t
+
+        def req(method, path, body=None):
+            t = self.relogio.t - t0
+            if method == "POST":
+                return 201, b'{"id": "J1"}'
+            if path.endswith("/download"):
+                csv_ = "title,place_id\n" + "".join(f"Escritorio {i},p{i}\n" for i in range(linhas(t)))
+                return 200, csv_.encode()
+            return 200, json.dumps({"Status": status(t)}).encode()
+        srv.kit.req = req
+
+    def roda(self):
+        b = {"id": "b1", "avisos": [], "jobs_motor": [], "parcial": 0}
+        return b, srv.rodar_job(b, {"max_time": 900}, "Buscando")
+
+    def test_parado_aproveita_o_parcial(self):
+        self.motor(lambda t: "working", lambda t: min(int(t // 20), 17))   # para de crescer em 17
+        b, linhas = self.roda()
+        self.assertEqual(len(linhas), 17)
+        self.assertEqual(b["parcial"], 17)
+        self.assertTrue(any("aproveitei os 17" in a and "docker restart" in a for a in b["avisos"]))
+        self.assertLess(self.relogio.t - 1_000_000, 900)   # não espera o tempo máximo inteiro
+
+    def test_parado_sem_nada_vira_erro(self):
+        self.motor(lambda t: "working", lambda t: 0)
+        with self.assertRaisesRegex(RuntimeError, "sem trazer resultados"):
+            self.roda()
+
+    def test_busca_lenta_que_avanca_nao_e_cortada(self):
+        self.motor(lambda t: "ok" if t > 1000 else "working", lambda t: int(t // 300))   # 1 linha a cada 5 min
+        b, linhas = self.roda()
+        self.assertEqual(len(linhas), 3)
+        self.assertEqual(b["avisos"], [])
+
+    def test_fila_do_motor_travada(self):
+        self.motor(lambda t: "pending", lambda t: 0)
+        with self.assertRaisesRegex(RuntimeError, "fila dele travou"):
+            self.roda()
+
+    def test_recuperar_junta_jobs_sem_ir_ao_google(self):
+        chamadas = []
+        def req(method, path, body=None):
+            chamadas.append((method, path))
+            n = {"/api/v1/jobs/J1/download": 3, "/api/v1/jobs/J2/download": 4}[path]   # p0..p2 e p0..p3
+            return 200, ("title,place_id\n" + "".join(f"E{i},p{i}\n" for i in range(n))).encode()
+        srv.kit.req = req
+        srv.enriquecer, srv.localizar = (lambda l, redes: None), None   # localizar não pode ser chamado
+        b = {"id": "b9", "recuperar": True, "jobs_motor": ["J1", "J2"], "avisos": [], "lead_ids": [],
+             "parametros": {"nichos": ["advogado"], "cidade": "Curitiba", "uf": "PR", "bairro": "Boqueirão",
+                            "tamanho": "padrao", "redes": False, "sem_site": False}}
+        srv.buscas["b9"] = b
+        try:
+            srv.executar(b)
+        finally:
+            srv.buscas.pop("b9", None)
+        self.assertEqual(b["estado"], "concluida")
+        self.assertEqual(len(b["lead_ids"]), 4)
+        self.assertTrue(all(m == "GET" for m, _ in chamadas))
+        self.assertTrue(any("Recuperado do motor: 4" in a for a in b["avisos"]))
+
+    def test_concluida_normal(self):
+        self.motor(lambda t: "ok" if t > 60 else "working", lambda t: 5)
+        b, linhas = self.roda()
+        self.assertEqual(len(linhas), 5)
+        self.assertEqual(b["avisos"], [])
+
+
 class Followup(ServidorHTTP):
     """Follow-up único: só para quem recebeu a 1ª mensagem pela fila há 3 a 14 dias e não respondeu."""
     DIA = 86400

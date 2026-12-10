@@ -497,6 +497,23 @@ def atualizar(b, **kw):
         b.update(kw)
         b["atualizado_em"] = time.time()
 
+# O motor (gosom v1.18.1) às vezes desiste por inatividade ("exiting because of inactivity", ~4 min
+# sem progresso) e deixa o job em "working" para sempre. O CSV parcial continua em /download, então
+# o painel acompanha as linhas e, se elas param de crescer, fica com o que já foi coletado.
+MOTOR_CONSULTA = 5          # s entre consultas ao status do job
+MOTOR_CSV_A_CADA = 30       # s entre downloads do CSV parcial enquanto o job roda
+MOTOR_SEM_PROGRESSO = 360   # s sem linha nova com o job em "working": o motor parou
+MOTOR_PENDENTE_MAX = 300    # s com o job em "pending": a fila do motor travou
+REINICIE_MOTOR = "Antes da próxima busca, reinicie o motor: docker restart gmaps-scraper"
+
+def baixar_csv(jid):
+    """Linhas que o motor já gravou para o job (parcial enquanto ele roda). [] se ainda não há arquivo."""
+    try:
+        _, raw = kit.req("GET", f"/api/v1/jobs/{jid}/download")
+    except urllib.error.HTTPError:
+        return []
+    return list(csv.DictReader(io.StringIO(raw.decode("utf-8", "replace"))))
+
 def rodar_job(b, corpo, rotulo):
     _, raw = kit.req("POST", "/api/v1/jobs", corpo)
     jid = json.loads(raw).get("id")
@@ -504,26 +521,64 @@ def rodar_job(b, corpo, rotulo):
         raise RuntimeError("O motor não devolveu id do job.")
     with lock:
         b["jobs_motor"].append(jid)
+    base = b.get("parcial") or 0          # linhas de regiões anteriores (busca em grade)
     inicio = time.time()
+    trabalhando_desde = ultima_linha = ultimo_csv = None
+    n = 0
     while True:
         if b.get("cancelar"):
             raise Cancelada()
         _, raw = kit.req("GET", f"/api/v1/jobs/{jid}")
         st = json.loads(raw).get("Status")
-        atualizar(b, etapa=f"{rotulo} — {int(time.time() - inicio)}s")
+        agora = time.time()
+        atualizar(b, etapa=f"{rotulo} — {int(agora - inicio)}s")
         if st == "ok":
-            break
+            return baixar_csv(jid)
         if st == "failed":
             raise RuntimeError("O Google recusou a busca (possível bloqueio temporário). Espere alguns minutos.")
-        if time.time() - inicio > corpo["max_time"] + 300:
-            raise RuntimeError("Tempo esgotado esperando o motor.")
-        time.sleep(5)
-    _, raw = kit.req("GET", f"/api/v1/jobs/{jid}/download")
-    return list(csv.DictReader(io.StringIO(raw.decode("utf-8", "replace"))))
+        if st == "pending":
+            if agora - inicio > MOTOR_PENDENTE_MAX:
+                raise RuntimeError("O motor não começou a busca: a fila dele travou, provavelmente numa busca "
+                                   "anterior que parou no meio. Reinicie o motor (docker restart gmaps-scraper) "
+                                   "e clique em Repetir.")
+        else:
+            if trabalhando_desde is None:
+                trabalhando_desde = ultima_linha = agora
+            if ultimo_csv is None or agora - ultimo_csv >= MOTOR_CSV_A_CADA:
+                ultimo_csv = agora
+                parciais = baixar_csv(jid)
+                if len(parciais) != n:
+                    n, ultima_linha = len(parciais), agora
+                    atualizar(b, parcial=base + n)
+            parou = agora - ultima_linha > MOTOR_SEM_PROGRESSO
+            if parou or agora - inicio > corpo["max_time"] + 300:
+                linhas = baixar_csv(jid)
+                if not linhas:
+                    raise RuntimeError("O motor parou sem trazer resultados. " + REINICIE_MOTOR + " e clique em Repetir.")
+                with lock:
+                    b["avisos"].append(f"O motor parou no meio da busca; aproveitei os {len(linhas)} resultados "
+                                       f"que ele já tinha coletado. {REINICIE_MOTOR}.")
+                return linhas
+        time.sleep(MOTOR_CONSULTA)
 
-def executar(b):
-    p = b["parametros"]
-    t = TAMANHOS[p["tamanho"]]
+def recuperar_do_motor(b):
+    """Junta o que os jobs desta busca já gravaram no motor, sem nova ida ao Google
+    (busca que deu erro ou foi cancelada porque o motor parou no meio)."""
+    atualizar(b, estado="rodando", etapa="Recuperando o que o motor já tinha coletado…",
+              iniciado_em=time.time(), parcial=0)
+    linhas = []
+    for jid in list(b.get("jobs_motor", [])):
+        if b.get("cancelar"):
+            raise Cancelada()
+        linhas = kit.dedupe(linhas + baixar_csv(jid))
+    if not linhas:
+        raise RuntimeError("O motor não tem nenhum resultado guardado para esta busca. Use Repetir.")
+    with lock:
+        b["avisos"].append(f"Recuperado do motor: {len(linhas)} resultados que já tinham sido coletados.")
+    atualizar(b, parcial=len(linhas))
+    return linhas
+
+def buscar_no_maps(b, p, t):
     atualizar(b, estado="rodando", etapa="Localizando a cidade no mapa…", iniciado_em=time.time(), parcial=0)
     geo = localizar(p["cidade"], p["uf"], p.get("bairro"))
     if not geo:
@@ -555,6 +610,12 @@ def executar(b):
         atualizar(b, parcial=len(linhas))
     if usa_grid:
         linhas = [r for r in linhas if kit.in_bbox(r, bbox)]
+    return linhas
+
+def executar(b):
+    p = b["parametros"]
+    t = TAMANHOS[p["tamanho"]]
+    linhas = recuperar_do_motor(b) if b.get("recuperar") else buscar_no_maps(b, p, t)
     novos = [lead_de(r) for r in linhas]
     if p.get("sem_site"):   # "Só me interessa quem não tem site"
         fora = sum(1 for l in novos if site_proprio(l["site"]))
@@ -601,6 +662,7 @@ def trabalhador():
                       etapa=f"Motor fora do ar ({e.reason}). Abra o Docker e rode: docker compose up -d")
         except Exception as e:
             atualizar(b, estado="erro", etapa=str(e), progresso=None)
+        b.pop("recuperar", None)
         salvar_busca(b)
 
 
@@ -2414,9 +2476,11 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/agendas":
             a, erro = criar_agenda(self._corpo())
             return self._envia(400, {"erro": erro}) if erro else self._envia(201, a)
-        m = re.fullmatch(r"/api/buscas/([\w-]+)/(cancelar|repetir)", path)
+        m = re.fullmatch(r"/api/buscas/([\w-]+)/(cancelar|repetir|recuperar)", path)
         if m and m.group(1) in buscas:
             b = buscas[m.group(1)]
+            if m.group(2) == "recuperar" and (b["estado"] not in ("erro", "cancelada") or not b.get("jobs_motor")):
+                return self._envia(400, {"erro": "Só dá para recuperar busca com erro ou cancelada que já passou pelo motor."})
             with fila_cond:
                 if m.group(2) == "cancelar":
                     b["cancelar"] = True
@@ -2424,7 +2488,9 @@ class H(BaseHTTPRequestHandler):
                         fila.remove(b["id"])
                         b["estado"], b["etapa"] = "cancelada", "Cancelada"
                 elif b["estado"] not in ("rodando", "na_fila"):
-                    b.update(estado="na_fila", etapa="Na fila", cancelar=False, avisos=[], progresso=None)
+                    b.update(estado="na_fila", cancelar=False, avisos=[], progresso=None,
+                             recuperar=m.group(2) == "recuperar",
+                             etapa="Na fila (recuperar do motor)" if m.group(2) == "recuperar" else "Na fila")
                     fila.append(b["id"])
                     fila_cond.notify()
             salvar_busca(b)
