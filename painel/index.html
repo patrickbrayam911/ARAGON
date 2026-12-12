@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg viewBox=%220 0 64 64%22 xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cdefs%3E%3ClinearGradient id=%22agGf%22 x1=%220%22 y1=%220%22 x2=%221%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%23f05252%22/%3E%3Cstop offset=%221%22 stop-color=%22%238f1414%22/%3E%3C/linearGradient%3E%3CclipPath id=%22agCf%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2215%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect width=%2264%22 height=%2264%22 rx=%2215%22 fill=%22url%28%23agGf%29%22/%3E%3Cg clip-path=%22url%28%23agCf%29%22 fill=%22none%22 stroke=%22%23fff%22 stroke-opacity=%22.16%22 stroke-width=%221.2%22%3E%3Cpath d=%22M32 0 L0 30 M32 0 L64 30 M32 0 L8 64 M32 0 L56 64%22/%3E%3Cpath d=%22M17 14 Q32 20 47 14 M8 22 Q32 31 56 22%22/%3E%3C/g%3E%3Cpath d=%22M32 3 V16%22 stroke=%22%23fff%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 opacity=%22.9%22/%3E%3Cg fill=%22none%22 stroke=%22%23fff%22 stroke-width=%222.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M28.5 23 Q22 14.5 14.5 15.5 M27.5 26.5 Q19 22.5 10.5 26 M26.5 31.5 Q18 31.5 11 38 M27 37 Q20.5 41.5 16 49%22/%3E%3Cpath d=%22M35.5 23 Q42 14.5 49.5 15.5 M36.5 26.5 Q45 22.5 53.5 26 M37.5 31.5 Q46 31.5 53 38 M37 37 Q43.5 41.5 48 49%22/%3E%3C/g%3E%3Ccircle cx=%2232%22 cy=%2221%22 r=%224.6%22 fill=%22%23fff%22/%3E%3Cpath d=%22M32 56 C26.5 48 22 42.5 22 35.5 A10 10 0 0 1 42 35.5 C42 42.5 37.5 48 32 56 Z%22 fill=%22%23fff%22/%3E%3Ccircle cx=%2232%22 cy=%2235.5%22 r=%224%22 fill=%22%23a61b1b%22/%3E%3C/svg%3E">
+<meta name="theme-color" content="#101010">
 <title>ARAGON</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -292,13 +294,52 @@ body{background:radial-gradient(ellipse at 65% -20%,rgba(220,38,38,.09),transpar
 .in,select.in,textarea.in{border-radius:10px}
 .t th{background:#202020}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* ── Identidade ARAGON: aranha-pino, teia e vermelho ── */
+:focus-visible{outline:2px solid rgba(239,68,68,.75);outline-offset:2px}
+*{scrollbar-color:#3a3a3a transparent;scrollbar-width:thin}
+.side{background:linear-gradient(180deg,#1a1010 0%,var(--side) 260px)}
+.side::before{content:"";position:absolute;left:0;top:0;width:260px;height:240px;background:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22260%22 height=%22240%22 viewBox=%220 0 260 240%22%3E%3Cg fill=%22none%22 stroke=%22%23ef4444%22 stroke-width=%221%22%3E%3Cpath d=%22M0 0 L250 30 M0 0 L230 110 M0 0 L170 190 M0 0 L90 235 M0 0 L15 240%22/%3E%3Cpath d=%22M60 7 Q58 30 55 27 Q45 42 37 45 Q22 55 22 59 Q8 60 4 60%22/%3E%3Cpath d=%22M120 14 Q113 45 110 53 Q90 85 73 89 Q45 108 43 117 Q20 118 8 120%22/%3E%3Cpath d=%22M185 22 Q170 65 166 80 Q137 128 110 134 Q70 160 65 176 Q32 178 12 180%22/%3E%3C/g%3E%3C/svg%3E") no-repeat;opacity:.16;pointer-events:none}
+.side>*{position:relative;z-index:1}
+.brand{padding:6px 10px 22px 20px;gap:12px}
+.logo{width:42px;height:42px;border-radius:12px;background:none;box-shadow:0 6px 22px rgba(220,38,38,.38);flex:none}
+.logo svg{width:42px;height:42px;stroke:none;display:block}
+.brand b{font-size:19px;font-weight:800;letter-spacing:.18em}
+.brand small{font-size:9.5px;letter-spacing:.2em;color:#f07070;margin-top:1px}
+.nav a{transition:background .15s,color .15s}
+.nav a.on{background:linear-gradient(90deg,rgba(220,38,38,.24),rgba(220,38,38,.05));color:#ff6b6b}
+.nav a.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:#ef4444;box-shadow:0 0 12px rgba(239,68,68,.8)}
+.nav .badge{box-shadow:0 2px 8px rgba(220,38,38,.4)}
+.topbar{background:rgba(22,22,22,.82);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.main{background:radial-gradient(900px 340px at 18% -80px,rgba(220,38,38,.10),transparent 70%) no-repeat}
+.ph h1{font-size:28px;font-weight:700;letter-spacing:-.02em}
+.card{background:linear-gradient(180deg,rgba(255,255,255,.022),rgba(255,255,255,0) 120px),var(--surface)}
+.card-h h3{font-weight:600}
+.kpi{transition:border-color .2s,transform .2s}
+.kpi:hover{border-color:#4a2626;transform:translateY(-2px)}
+.kpi .n{font-weight:700;letter-spacing:-.02em}
+.btn{transition:background .15s,color .15s,border-color .15s,box-shadow .15s}
+.btn.pri{background:linear-gradient(180deg,#ef4444,#c81e1e);border-color:#c81e1e;box-shadow:0 4px 14px rgba(220,38,38,.28)}
+.btn.pri:hover{background:linear-gradient(180deg,#f25555,#b91c1c);box-shadow:0 6px 18px rgba(220,38,38,.4)}
+.btn.pri:disabled{box-shadow:none}
+/* Cartão Hoje: o painel de comando do dia */
+.hoje{border-color:#3a2222;background:radial-gradient(520px 170px at 0 0,rgba(220,38,38,.16),transparent 70%),var(--surface)}
+.hoje .sts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.hoje .st{display:block;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid var(--line-2);color:inherit;text-decoration:none}
+.hoje a.st{border-color:rgba(239,68,68,.45);background:rgba(220,38,38,.08)}
+.hoje a.st:hover{border-color:#ef4444;text-decoration:none}
+.hoje .st .v{font-size:22px;font-weight:700;letter-spacing:-.01em;margin-top:2px}
+.afazer{list-style:none;margin:8px 0 0;padding:0;counter-reset:af}
+.afazer li{counter-increment:af;display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--line-2)}
+.afazer li::before{content:counter(af);flex:none;width:20px;height:20px;border-radius:50%;background:var(--accent-soft);color:#ff6b6b;font-size:11px;font-weight:700;display:grid;place-items:center;margin-top:1px}
+@media (prefers-reduced-motion:reduce){.kpi:hover{transform:none}*{transition:none!important}}
 </style>
 </head>
 <body>
 <div class="app">
   <aside class="side" id="side">
     <div class="brand">
-      <div class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="16" cy="19" rx="5" ry="7"/><circle cx="16" cy="9" r="3.5"/><path d="M12 14 8 11 4 13M11 17 6 16 3 19M11 21 6 23 4 27M13 25 10 28 9 31M20 14 24 11 28 13M21 17 26 16 29 19M21 21 26 23 28 27M19 25 22 28 23 31"/></g></svg></div>
+      <div class="logo"><svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="agGl" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f05252"/><stop offset="1" stop-color="#8f1414"/></linearGradient><clipPath id="agCl"><rect width="64" height="64" rx="15"/></clipPath></defs><rect width="64" height="64" rx="15" fill="url(#agGl)"/><g clip-path="url(#agCl)" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="1.2"><path d="M32 0 L0 30 M32 0 L64 30 M32 0 L8 64 M32 0 L56 64"/><path d="M17 14 Q32 20 47 14 M8 22 Q32 31 56 22"/></g><path d="M32 3 V16" stroke="#fff" stroke-width="1.8" stroke-linecap="round" opacity=".9"/><g fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M28.5 23 Q22 14.5 14.5 15.5 M27.5 26.5 Q19 22.5 10.5 26 M26.5 31.5 Q18 31.5 11 38 M27 37 Q20.5 41.5 16 49"/><path d="M35.5 23 Q42 14.5 49.5 15.5 M36.5 26.5 Q45 22.5 53.5 26 M37.5 31.5 Q46 31.5 53 38 M37 37 Q43.5 41.5 48 49"/></g><circle cx="32" cy="21" r="4.6" fill="#fff"/><path d="M32 56 C26.5 48 22 42.5 22 35.5 A10 10 0 0 1 42 35.5 C42 42.5 37.5 48 32 56 Z" fill="#fff"/><circle cx="32" cy="35.5" r="4" fill="#a61b1b"/></svg></div>
       <div class="brand-name"><b>ARAGON</b><small>LEAD INTELLIGENCE</small></div>
     </div>
     <nav class="nav" id="nav"></nav>
@@ -1165,13 +1206,13 @@ setInterval(() => { if(!document.hidden && !leadAberto && rota().v==="envios") V
 // ═════════════ HOJE (resumo do dia) ═════════════
 function hojeHtml(){
   const r = S.resumo; if(!r) return "";
-  const n = (v, l) => `<div><div class="xs muted">${l}</div><div style="font-size:20px;font-weight:700" class="num">${fN(v)}</div></div>`;
-  return `<div class="card"><div class="card-h"><h3>Hoje</h3><span class="muted sm" style="margin-left:auto">${r.dia.split("-").reverse().join("/")}</span></div><div class="card-b">
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:${r.afazer.length?14:0}px">
-      ${n(r.enviados_hoje, `Enviados (de ${r.limite})`)}${n(r.respostas_hoje, "Respostas hoje")}${r.para_tratar?`<a href="#" data-ir-tratar style="color:inherit;text-decoration:none" title="Ver as respostas">${n(r.para_tratar, "Para tratar ↑")}</a>`:n(0, "Para tratar")}${n(r.rascunhos_pendentes, "Rascunhos")}${n(r.followups_prontos, "Follow-ups prontos")}${r.followups_vencendo?n(r.followups_vencendo, "Follow-ups perto do prazo"):""}${n(r.novos_leads_hoje, "Leads novos hoje")}
+  const n = (v, l) => `<div class="st"><div class="xs muted">${l}</div><div class="v num">${fN(v)}</div></div>`;
+  return `<div class="card hoje"><div class="card-h"><h3>Hoje</h3><span class="muted sm" style="margin-left:auto">${r.dia.split("-").reverse().join("/")}</span></div><div class="card-b">
+    <div class="sts" style="margin-bottom:${r.afazer.length?14:0}px">
+      ${n(r.enviados_hoje, `Enviados (de ${r.limite})`)}${n(r.respostas_hoje, "Respostas hoje")}${r.para_tratar?`<a href="#" class="st" data-ir-tratar title="Ver as respostas"><div class="xs muted">Para tratar ↑</div><div class="v num">${fN(r.para_tratar)}</div></a>`:n(0, "Para tratar")}${n(r.rascunhos_pendentes, "Rascunhos")}${n(r.followups_prontos, "Follow-ups prontos")}${r.followups_vencendo?n(r.followups_vencendo, "Follow-ups perto do prazo"):""}${n(r.novos_leads_hoje, "Leads novos hoje")}
     </div>
     ${r.followups_perdidos_semana?`<div class="xs muted" style="margin-bottom:10px">${fN(r.followups_perdidos_semana)} follow-up${r.followups_perdidos_semana>1?"s perderam":" perdeu"} o prazo de 14 dias nesta semana sem ser enviado.</div>`:""}
-    ${r.afazer.length?`<div class="sm"><b>O que fazer agora</b><ol style="margin:6px 0 0;padding-left:20px">${r.afazer.map(a=>`<li style="margin:3px 0">${esc(a)}</li>`).join("")}</ol></div>`:`<div class="muted sm">Nada pendente por agora.</div>`}
+    ${r.afazer.length?`<div class="sm"><b>O que fazer agora</b><ol class="afazer">${r.afazer.map(a=>`<li>${esc(a)}</li>`).join("")}</ol></div>`:`<div class="muted sm">Nada pendente por agora.</div>`}
   </div></div>`;
 }
 async function carregaResumo(){
