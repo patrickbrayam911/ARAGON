@@ -1,4 +1,4 @@
-# ARAGON: CRM de prospecção local com Google Maps e WhatsApp
+# ARAGON — CRM de prospecção local com Google Maps e WhatsApp
 
 ![Tour pelo painel: respostas para tratar, cartão Hoje, leads com pontuação, aprovar envios, funil, clientes e desempenho](docs/screenshots/tour.gif)
 
