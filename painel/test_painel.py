@@ -1023,6 +1023,13 @@ class JaTratei(RespostasEResumo):
         srv.mensagens["MA"]["respostas"].append({"id": "RA2", "t": time.time() - 5, "texto": "Quando vence?"})
         self.assertIn("A", [x["lead_id"] for x in self.req("GET", "/api/respostas")[1]])
 
+    def test_pedido_de_parar_nao_some_sem_querer(self):
+        self.resposta("A", "Para de me mandar mensagem")
+        c, r = self.req("POST", "/api/leads/A/tratada", {})
+        self.assertEqual(c, 400); self.assertIn("Bloqueie", r["erro"])
+        self.assertEqual(self.req("POST", "/api/leads/A/tratada", {"forcar": True})[0], 200)
+        self.assertEqual(self.req("GET", "/api/respostas")[1], [])
+
     def test_sem_resposta_ou_lead(self):
         self.assertEqual(self.req("POST", "/api/leads/A/tratada", {})[0], 400)
         self.assertEqual(self.req("POST", "/api/leads/NAO/tratada", {})[0], 404)

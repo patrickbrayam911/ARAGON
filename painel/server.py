@@ -1850,8 +1850,8 @@ def respostas_para_tratar():
     return sorted(out, key=lambda x: -x["t"])
 
 
-def marcar_tratada(lid, nota=""):
-    """"Já tratei": tira a última resposta do lead da lista, sem mexer no funil. Se ele mandar
+def marcar_tratada(lid, nota="", forcar=False):
+    """"Marcar como lida": tira a última resposta do lead da lista, sem mexer no funil. Se ele mandar
     outra mensagem depois, volta para a lista. Devolve (código HTTP, corpo)."""
     nota = str(nota or "").strip()[:500]
     with lock:
@@ -1861,6 +1861,8 @@ def marcar_tratada(lid, nota=""):
         reais = [r for r in respostas_lead(lid) if not r["auto"]]
         if not reais:
             return 400, {"erro": "Este lead não tem resposta para tratar."}
+        if classificar(reais[-1].get("texto", ""))[0] == "parar" and not forcar:   # pedido de parar se resolve bloqueando
+            return 400, {"erro": "Essa resposta parece um pedido para parar. Bloqueie o número ou, se não for, use \"Não é pedido para parar\"."}
         l["resposta_tratada"] = reais[-1]["t"]
         registrar(l, "nota", "Resposta tratada" + (f": {nota}" if nota else " (sem nada a responder)"))
     salvar_leads()
@@ -2724,7 +2726,8 @@ class H(BaseHTTPRequestHandler):
             return self._envia(*vincular_conversa(m.group(1), self._corpo().get("chat_lid")))
         m = re.fullmatch(r"/api/leads/([\w-]+)/tratada", path)
         if m:
-            return self._envia(*marcar_tratada(m.group(1), self._corpo().get("nota")))
+            d = self._corpo()
+            return self._envia(*marcar_tratada(m.group(1), d.get("nota"), d.get("forcar") is True))
         m = re.fullmatch(r"/api/leads/([\w-]+)/evento", path)
         if m and m.group(1) in leads:
             d, l = self._corpo(), leads[m.group(1)]

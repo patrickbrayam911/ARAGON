@@ -463,7 +463,7 @@ VIEWS.inicio = async () => {
   const acum = s => etapas.slice(etapas.indexOf(s)).reduce((a,k)=>a+st[k],0); // quantos chegaram pelo menos até esta etapa
   const hb = arr => arr.length ? `<div class="hb">${arr.map(([k,n])=>`<div class="hb-r"><div><div class="lab"><span>${esc(k)}</span></div><div class="bar"><i style="width:${n/arr[0][1]*100}%"></i></div></div><div class="num sm" style="text-align:right">${fN(n)}</div></div>`).join("")}</div>` : `<div class="muted sm">Sem dados.</div>`;
   const icEv = {whatsapp:"wa",status:"flag",nota:"note",ligacao:"phone",email:"mail",resposta:"msg"};
-  $("#ini").innerHTML = blocoAtivas + `<div id="hoje" style="margin-bottom:16px">${hojeHtml()}</div>
+  $("#ini").innerHTML = blocoAtivas + `<div id="tratar"></div><div id="hoje" style="margin-bottom:16px">${hojeHtml()}</div>
     <div class="grid g4 ${F}">
       ${kpi("Leads na base", fN(d.total), `+${fN(d.novos_semana)} nesta semana`, "users", "var(--accent)", "var(--accent-soft)")}
       ${kpi("Com WhatsApp", fN(d.com_whatsapp), `${fPct(d.com_whatsapp,d.total)} da base`, "wa", "var(--wa)", "var(--green-soft)")}
@@ -489,6 +489,7 @@ VIEWS.inicio = async () => {
       <div class="card ${F}"><div class="card-h"><h3>Bairros</h3></div><div class="card-b">${hb(d.bairros)}</div></div>
       <div class="card ${F}"><div class="card-h"><h3>Categorias</h3></div><div class="card-b">${hb(d.categorias)}</div></div>
     </div>`;
+  desenhaTratar();
 };
 function rotuloEv(e){ return e.tipo==="whatsapp" ? "chamado no WhatsApp" : e.tipo==="ligacao" ? "ligação registrada" : e.tipo==="email" ? "e-mail enviado" : e.tipo==="status" ? e.txt.replace("Status: ","→ ") : e.txt; }
 document.addEventListener("click", e => { const a = e.target.closest("[data-lead]"); if(a){ e.preventDefault(); abreLead(a.dataset.lead); } });
@@ -1167,7 +1168,7 @@ function hojeHtml(){
   const n = (v, l) => `<div><div class="xs muted">${l}</div><div style="font-size:20px;font-weight:700" class="num">${fN(v)}</div></div>`;
   return `<div class="card"><div class="card-h"><h3>Hoje</h3><span class="muted sm" style="margin-left:auto">${r.dia.split("-").reverse().join("/")}</span></div><div class="card-b">
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:${r.afazer.length?14:0}px">
-      ${n(r.enviados_hoje, `Enviados (de ${r.limite})`)}${n(r.respostas_hoje, "Respostas hoje")}${n(r.para_tratar, "Para tratar")}${n(r.rascunhos_pendentes, "Rascunhos")}${n(r.followups_prontos, "Follow-ups prontos")}${r.followups_vencendo?n(r.followups_vencendo, "Follow-ups perto do prazo"):""}${n(r.novos_leads_hoje, "Leads novos hoje")}
+      ${n(r.enviados_hoje, `Enviados (de ${r.limite})`)}${n(r.respostas_hoje, "Respostas hoje")}${r.para_tratar?`<a href="#" data-ir-tratar style="color:inherit;text-decoration:none" title="Ver as respostas">${n(r.para_tratar, "Para tratar ↑")}</a>`:n(0, "Para tratar")}${n(r.rascunhos_pendentes, "Rascunhos")}${n(r.followups_prontos, "Follow-ups prontos")}${r.followups_vencendo?n(r.followups_vencendo, "Follow-ups perto do prazo"):""}${n(r.novos_leads_hoje, "Leads novos hoje")}
     </div>
     ${r.followups_perdidos_semana?`<div class="xs muted" style="margin-bottom:10px">${fN(r.followups_perdidos_semana)} follow-up${r.followups_perdidos_semana>1?"s perderam":" perdeu"} o prazo de 14 dias nesta semana sem ser enviado.</div>`:""}
     ${r.afazer.length?`<div class="sm"><b>O que fazer agora</b><ol style="margin:6px 0 0;padding-left:20px">${r.afazer.map(a=>`<li style="margin:3px 0">${esc(a)}</li>`).join("")}</ol></div>`:`<div class="muted sm">Nada pendente por agora.</div>`}
@@ -1176,50 +1177,81 @@ function hojeHtml(){
 async function carregaResumo(){
   try{ S.resumo = await api("/api/resumo"); }catch{ return; }
   const box = $("#hoje"); if(box) box.innerHTML = hojeHtml();
+  $$("[data-ir-tratar]").forEach(a => a.onclick = e => { e.preventDefault(); $("#tratar")?.scrollIntoView({behavior:"smooth", block:"start"}); });
 }
 
 // ═════════════ RESPOSTAS PARA TRATAR ═════════════
+// Mídia sem texto chega como "[audioMessage]": mostra o tipo em português.
+const MIDIA = {audioMessage:"🎤 Áudio (ouça no WhatsApp)", stickerMessage:"Figurinha", imageMessage:"📷 Imagem", videoMessage:"🎬 Vídeo",
+  documentMessage:"📄 Documento", reactionMessage:"Reação", contactMessage:"Contato", locationMessage:"📍 Localização"};
+const fResp = t => { const m = /^\[(\w+)\]$/.exec(String(t||"").trim()); return m && MIDIA[m[1]] ? `<i>${MIDIA[m[1]]}</i>` : `“${esc(t)}”`; };
 async function desenhaTratar(){
   const box = $("#tratar"); if(!box) return;
-  let rs; try{ rs = (await api("/api/respostas")).filter(x => x.classe !== "parar"); }catch{ return; }
+  let rs; try{ rs = await api("/api/respostas"); }catch{ return; }
   if(!$("#tratar")) return;
+  S.nResp = rs.length; renderNav();
   if(!rs.length){ box.innerHTML = ""; return; }
-  box.innerHTML = `<div class="card fade" style="margin-bottom:16px"><div class="card-h"><h3>Respostas para tratar (${rs.length})</h3></div>
-    <div class="card-b sm muted" style="padding-bottom:4px">A classificação é uma sugestão a partir do texto. Nada muda até você clicar.</div>
-    <div class="card-b sm" style="padding-top:0">${rs.map(x => { const l = S.map[x.lead_id] || {};
+  rs.sort((a,b) => (b.classe==="parar") - (a.classe==="parar"));   // pedido de parar primeiro
+  const lidas = rs.filter(x => x.classe!=="parar").length;
+  box.innerHTML = `<div class="card fade" style="margin-bottom:16px;border-color:var(--accent)"><div class="card-h"><h3>${ic("msg")} Respostas para tratar (${rs.length})</h3>
+      ${lidas>1?`<button class="btn sm" id="trTodas" style="margin-left:auto" title="Tira da lista todas, menos os pedidos de parar. Não muda o funil.">${ic("check")}Marcar todas como lidas</button>`:""}</div>
+    <div class="card-b sm muted" style="padding-bottom:4px">Quem respondeu e ainda não teve retorno seu. Responda, mude a etapa ou clique em <b>Marcar como lida</b> quando não houver nada a fazer. A classificação é uma sugestão a partir do texto.</div>
+    <div class="card-b sm" style="padding-top:0">${rs.map(x => { const l = S.map[x.lead_id] || {}, parar = x.classe==="parar";
       return `<div style="padding:12px 0;border-top:1px solid var(--line)">
-        <div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(x.nome)}</b><span class="pill nodot">${esc(x.rotulo)}</span><span class="xs muted" style="margin-left:auto">${fData(x.t)}</span></div>
-        <div style="margin:6px 0;white-space:pre-wrap">“${esc(x.resposta)}”</div>
-        <div class="xs muted" style="margin-bottom:8px">${esc(x.dica)}</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(x.nome)}</b><span class="pill nodot" ${parar?`style="color:var(--err);border-color:var(--err)"`:""}>${esc(x.rotulo)}</span><span class="xs muted" style="margin-left:auto">${fData(x.t)}</span></div>
+        <div style="margin:6px 0;white-space:pre-wrap">${fResp(x.resposta)}</div>
+        <div class="xs muted" style="margin-bottom:8px">${parar?"Pediu para não receber mais mensagens. Bloqueie o número: ele sai do funil e não recebe mais nada, nem se voltar numa busca nova.":esc(x.dica)}</div>
         <div class="row" style="gap:6px;flex-wrap:wrap">
-          ${l.whatsapp?`<a class="btn sm" href="https://wa.me/${esc(l.whatsapp)}" target="_blank" rel="noopener">${ic("wa")}Responder no WhatsApp</a>`:""}
-          ${x.classe!=="ja_tem"?`<button class="btn sm" data-tr="${esc(x.lead_id)}" data-st="reuniao">Marcar Reunião</button>`:""}
+          ${parar?`<button class="btn sm danger" data-bloq="${esc(x.lead_id)}">${ic("x")}Bloquear número</button>`:""}
+          ${!parar&&l.whatsapp?`<a class="btn sm" href="https://wa.me/${esc(l.whatsapp)}" target="_blank" rel="noopener">${ic("wa")}Responder no WhatsApp</a>`:""}
+          ${!parar&&x.classe!=="ja_tem"&&!["reuniao","fechado"].includes(x.status)?`<button class="btn sm" data-tr="${esc(x.lead_id)}" data-st="reuniao">Marcar Reunião</button>`:""}
           ${x.classe==="ja_tem"?`<button class="btn sm danger" data-tr="${esc(x.lead_id)}" data-st="descartado">Descartar</button>`:""}
           <button class="btn sm" data-ficha="${esc(x.lead_id)}">Abrir ficha</button>
-          <button class="btn sm" data-ok="${esc(x.lead_id)}" title="Tira da lista sem mudar o funil. Se a pessoa mandar outra mensagem, ela volta.">${ic("check")}Já tratei</button>
+          ${parar?`<button class="btn sm ghost" data-ok="${esc(x.lead_id)}" data-forcar="1" title="Use só se a resposta não for um pedido para parar">Não é pedido para parar</button>`
+                 :`<button class="btn sm" data-ok="${esc(x.lead_id)}" title="Tira da lista sem mudar o funil. Se a pessoa mandar outra mensagem, ela volta.">${ic("check")}Marcar como lida</button>`}
         </div>
         <div class="row" data-okbox="${esc(x.lead_id)}" style="gap:6px;margin-top:8px;display:none">
           <input class="in" style="flex:1;min-width:180px" maxlength="500" placeholder="Nota opcional, ex.: só se despediu" aria-label="Nota sobre a resposta">
           <button class="btn sm pri" data-okenv="${esc(x.lead_id)}">Confirmar</button>
         </div></div>`; }).join("")}</div></div>`;
+  const atualiza = () => { desenhaTratar(); carregaResumo(); carregaResp().then(renderNav); };
   $$("[data-ficha]").forEach(b => b.onclick = () => abreLead(b.dataset.ficha));
   const caixaOk = lid => $$("[data-okbox]").find(e => e.dataset.okbox === lid);
+  const forcar = new Set();
   $$("[data-ok]").forEach(b => b.onclick = () => {
+    if(b.dataset.forcar) forcar.add(b.dataset.ok);
     const box = caixaOk(b.dataset.ok); box.style.display = "flex"; box.querySelector("input").focus(); });
   const tratar = async lid => {
     const box = caixaOk(lid), bt = box.querySelector("button"); bt.disabled = true;
-    try{ await api(`/api/leads/${encodeURIComponent(lid)}/tratada`,{method:"POST",body:{nota:box.querySelector("input").value}});
-      toast("Resposta marcada como tratada"); desenhaTratar(); carregaResumo(); carregaResp().then(renderNav); }
+    try{ await api(`/api/leads/${encodeURIComponent(lid)}/tratada`,{method:"POST",body:{nota:box.querySelector("input").value, forcar:forcar.has(lid)}});
+      toast("Marcada como lida"); atualiza(); }
     catch(err){ bt.disabled = false; toast(err.message); }
   };
   $$("[data-okenv]").forEach(b => b.onclick = () => tratar(b.dataset.okenv));
   $$("[data-okbox] input").forEach(i => i.onkeydown = e => { if(e.key==="Enter") tratar(i.closest("[data-okbox]").dataset.okbox); });
+  const todas = $("#trTodas");
+  if(todas) todas.onclick = async () => {
+    if(!todas.dataset.conf){ todas.dataset.conf = 1; todas.innerHTML = `${ic("check")}Confirmar: marcar ${lidas} como lidas`; return; }
+    todas.disabled = true;
+    const r = await Promise.allSettled(rs.filter(x => x.classe!=="parar").map(x =>
+      api(`/api/leads/${encodeURIComponent(x.lead_id)}/tratada`,{method:"POST",body:{}})));
+    const ok = r.filter(x => x.status==="fulfilled").length;
+    toast(ok===r.length ? `${ok} respostas marcadas como lidas` : `${ok} de ${r.length} marcadas; tente de novo as que faltaram`);
+    atualiza();
+  };
+  $$("[data-bloq]").forEach(b => b.onclick = async () => {
+    if(!b.dataset.conf){ b.dataset.conf = 1; b.innerHTML = `${ic("x")}Confirmar bloqueio`; return; }
+    b.disabled = true;
+    try{ await api("/api/bloqueados",{method:"POST",body:{lead_id:b.dataset.bloq, motivo:"Pediu para não receber mensagens"}});
+      await carregaLeads(); toast("Número bloqueado"); atualiza(); }
+    catch(err){ b.disabled = false; toast(err.message); }
+  });
   $$("[data-tr]").forEach(b => b.onclick = async () => {
     const st = b.dataset.st, lid = b.dataset.tr;
     try{
       await api(`/api/leads/${encodeURIComponent(lid)}`,{method:"PATCH",body:{status:st}});
       if(st==="descartado") await api(`/api/leads/${encodeURIComponent(lid)}/evento`,{method:"POST",body:{tipo:"nota",txt:"Respondeu que já tem site ou fornecedor"}});
-      await carregaLeads(); toast(st==="reuniao"?"Movido para Reunião":"Lead descartado"); desenhaTratar();
+      await carregaLeads(); toast(st==="reuniao"?"Movido para Reunião":"Lead descartado"); atualiza();
     }catch(err){ toast(err.message); }
   });
 }
