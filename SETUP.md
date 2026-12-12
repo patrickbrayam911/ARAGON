@@ -68,7 +68,7 @@ If `curl` returns a JSON array, the engine is live.
 > temporarily rate-limited by Google, for minutes to hours. Your Google account is not affected. Run
 > one job at a time, start at `depth 5`, and add proxies for large or repeated runs. Scraping Google
 > Maps is against Google's Terms of Service, and phones and emails are personal data, so follow GDPR,
-> CCPA and CAN-SPAM. Details: [Responsible use](README.md#responsible-use).
+> CCPA and CAN-SPAM. Details: [Responsible use](README.md#segurança-e-uso-responsável).
 
 ---
 

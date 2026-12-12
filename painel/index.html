@@ -346,6 +346,7 @@ body{background:radial-gradient(ellipse at 65% -20%,rgba(220,38,38,.09),transpar
     <div class="side-foot">
       <div class="row"><span class="dot" id="dot"></span><b id="motorTxt" style="color:var(--side-ink-hi);font-weight:600">Verificando motor…</b></div>
       <small id="motorSub">Roda 100% no seu computador</small>
+      <a id="versao" class="xs" href="https://github.com/patrickbrayam911/ARAGON/blob/main/CHANGELOG.md" target="_blank" rel="noopener" style="display:block;margin-top:6px;color:var(--side-sec)" title="O que mudou em cada versão"></a>
     </div>
   </aside>
   <div class="main">
@@ -1304,7 +1305,7 @@ const AP = { pulados: [], tick: null, filtro: "todos", foraOk: null };
 const TIPO_RASC = { primeiro: "Primeiro contato", followup: "Follow-up", resposta: "Resposta" };
 const DIA_CURTO = ["dom","seg","ter","qua","qui","sex","sáb"];
 const fPrazo = p => { const d = new Date(p.vence_dia+"T12:00"); return `${DIA_CURTO[d.getDay()]} ${p.vence_dia.slice(8)}/${p.vence_dia.slice(5,7)}`; };
-const pillPrazo = p => !p ? "" : `<span class="pill nodot" ${p.urgente?`style="color:var(--warn);border-color:var(--warn)"`:""} title="O follow-up só vale até 14 dias depois da primeira mensagem. Faltam ${p.uteis} dia${p.uteis===1?"":"s"} úte${p.uteis===1?"l":"is"}.">${p.urgente?"Perto do prazo: ":"Prazo: "}${fPrazo(p)}</span>`;
+const pillPrazo = p => !p ? "" : `<span class="pill nodot" ${p.urgente?`style="color:var(--warn);border-color:var(--warn)"`:""} title="O follow-up só vale até 14 dias depois da primeira mensagem. Faltam ${p.uteis} dia${p.uteis===1?"":"s"} de envio.">${p.urgente?"Perto do prazo: ":"Prazo: "}${fPrazo(p)}</span>`;
 VIEWS.aprovar = async () => {
   crumbs([["Prospecção","#/buscas"],["Aprovar envios"]]);
   clearInterval(AP.tick);
@@ -1514,6 +1515,7 @@ VIEWS.config = async () => {
       <button class="btn" id="cExp">${ic("down")}Baixar base completa (Excel)</button>
     </div></div>
     <div class="card"><div class="card-h"><h3>Backup automático</h3></div><div class="card-b sm" id="bkBox"><span class="muted">Carregando…</span></div></div>
+    <div class="card"><div class="card-h"><h3>Horário de envio</h3></div><div class="card-b sm" id="hrBox"><span class="muted">Carregando…</span></div></div>
     <div class="card"><div class="card-h"><h3>Boas práticas</h3></div><div class="card-b sm">
       <div class="steps">
         <div class="step"><div><b>Não exagere nas buscas grandes</b><span class="muted">Muitas buscas “Cidade inteira” seguidas podem fazer o Google bloquear seu IP por algumas horas.</span></div></div>
@@ -1522,16 +1524,41 @@ VIEWS.config = async () => {
       </div></div></div>
     <div class="card"><div class="card-h"><h3>Números bloqueados</h3></div><div class="card-b sm" id="bqLista"><span class="muted">Carregando…</span></div></div>
     <div class="card"><div class="card-h"><h3>Sobre</h3></div><div class="card-b sm muted">
-      <b style="color:var(--ink)">ARAGON</b> é um painel de prospecção personalizado, baseado no <b style="color:var(--ink)">Google Maps Scraper Kit</b>, criado por Mahan. Usa o motor de código aberto <code>gosom/google-maps-scraper</code>, de Georgios Komninos (licença MIT), e inclui uma fila própria para preparar mensagens de WhatsApp e registrar contatos após confirmação manual. Dados de municípios: IBGE.
+      <b style="color:var(--ink)">ARAGON${S.versao?` v${esc(S.versao)}`:""}</b> é um painel de prospecção personalizado, baseado no <b style="color:var(--ink)">Google Maps Scraper Kit</b>, criado por Mahan. Usa o motor de código aberto <code>gosom/google-maps-scraper</code>, de Georgios Komninos (licença MIT), e inclui uma fila própria para preparar mensagens de WhatsApp e registrar contatos após confirmação manual. Dados de municípios: IBGE.
 
-      <p style="margin:8px 0 0">Créditos e licenças: <a href="../CREDITS.md" target="_blank" rel="noopener">CREDITS.md</a> · <a href="../LICENSE" target="_blank" rel="noopener">LICENSE</a></p>
+      <p style="margin:8px 0 0">Novidades: <a href="https://github.com/patrickbrayam911/ARAGON/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a> · Créditos e licenças: <a href="../CREDITS.md" target="_blank" rel="noopener">CREDITS.md</a> · <a href="../LICENSE" target="_blank" rel="noopener">LICENSE</a></p>
       <style>.card-b a{color:var(--accent)}</style>
     </div></div>
   </div>`;
   $("#cExp").onclick = () => exportaCsv(S.leads, "base-completa");
   desenhaBloqueados();
   desenhaBackup();
+  desenhaHorario();
 };
+// Dias e horas em que primeiro contato e follow-up saem sem confirmação extra. Respostas saem sempre.
+const DIAS_SEM = ["Seg","Ter","Qua","Qui","Sex","Sáb","Dom"];
+async function desenhaHorario(){
+  const box = $("#hrBox"); if(!box) return;
+  let e; try{ e = await api("/api/envio"); }catch(err){ box.innerHTML = `<span class="muted">${esc(err.message)}</span>`; return; }
+  if(!$("#hrBox")) return;
+  const h = e.horario, sel = new Set(h.dias);
+  box.innerHTML = `
+    <p class="muted" style="margin:0 0 12px">Fora desses dias e horas, o painel avisa e pede um clique a mais antes de enviar primeiro contato ou follow-up. Responder quem falou com você fica livre a qualquer hora.</p>
+    <div class="chips" id="hrDias" style="margin-bottom:12px">${DIAS_SEM.map((d,i)=>`<span class="chip ${sel.has(i)?"on":""}" data-d="${i}" role="checkbox" aria-checked="${sel.has(i)}" tabindex="0">${d}</span>`).join("")}</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+      <label for="hrIni">Das</label><input class="in num" id="hrIni" type="number" min="0" max="23" value="${h.inicio}" style="width:76px">
+      <label for="hrFim">às</label><input class="in num" id="hrFim" type="number" min="1" max="24" value="${h.fim}" style="width:76px"><span>h</span>
+      <button class="btn pri" id="hrSalva" style="margin-left:auto">${ic("check")}Salvar</button>
+    </div>
+    <div class="hint" id="hrInfo">${e.fora_horario?`Agora: fora do horário.`:`Agora: dentro do horário.`}</div>`;
+  const alterna = c => { const i = +c.dataset.d; sel.has(i) ? sel.delete(i) : sel.add(i); c.classList.toggle("on"); c.setAttribute("aria-checked", sel.has(i)); };
+  $$("#hrDias .chip").forEach(c => { c.onclick = () => alterna(c); c.onkeydown = ev => { if(ev.key===" "||ev.key==="Enter"){ ev.preventDefault(); alterna(c); } }; });
+  $("#hrSalva").onclick = async () => {
+    try{ await api("/api/horario",{method:"PUT",body:{inicio:+$("#hrIni").value, fim:+$("#hrFim").value, dias:[...sel]}});
+      toast("Horário de envio salvo"); desenhaHorario(); }
+    catch(err){ toast(err.message); }
+  };
+}
 async function desenhaBackup(){
   const box = $("#bkBox"); if(!box) return;
   let b; try{ b = await api("/api/backups"); }catch(err){ box.innerHTML = `<span class="muted">${esc(err.message)}</span>`; return; }
@@ -1591,6 +1618,7 @@ async function status(){
   try{ const s=await api("/api/status");
     $("#dot").className="dot "+(s.motor?"ok":"off");
     $("#motorTxt").textContent = s.motor?"Motor ligado":"Motor desligado";
+    if(s.versao){ S.versao = s.versao; $("#versao").textContent = `ARAGON v${s.versao} · novidades`; }
     $("#motorSub").textContent = s.motor?"Roda 100% no seu computador":"Abra o Docker Desktop";
   }catch{ $("#dot").className="dot off"; $("#motorTxt").textContent="Painel desconectado"; $("#motorSub").textContent="Reabra o Prospeccao.command"; }
 }

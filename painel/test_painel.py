@@ -1056,6 +1056,21 @@ class HorarioComercial(ServidorHTTP):
         self.assertIn("horário comercial", f(t(14, 18)))
         self.assertIsNone(f(t(18, 17)))              # sexta, 17h
 
+    def test_horario_configuravel(self):
+        f = self._orig["fora_horario"]
+        t = lambda dia, hora: time.mktime((2026, 12, dia, hora, 0, 0, 0, 0, -1))
+        c, e = self.req("PUT", "/api/horario", {"inicio": 8, "fim": 20, "dias": [0, 1, 2, 3, 4, 5]})
+        self.assertEqual((c, e["horario"]), (200, {"inicio": 8, "fim": 20, "dias": [0, 1, 2, 3, 4, 5]}))
+        self.assertIsNone(f(t(12, 10)))                      # sábado agora vale
+        self.assertIsNone(f(t(14, 19)))                      # segunda, 19h
+        self.assertIn("segunda", f(t(13, 10)))               # domingo: próximo dia de envio é segunda
+        self.assertEqual(srv.prazo_followup(t(1, 10), t(12, 10))["uteis"], 3)   # sáb 12, seg 14 e ter 15
+        for ruim in ({"inicio": 18, "fim": 9, "dias": [0]}, {"inicio": 9, "fim": 18, "dias": []},
+                     {"inicio": "x", "fim": 18, "dias": [0]}, {"inicio": 9, "fim": 18, "dias": [7]}):
+            self.assertEqual(self.req("PUT", "/api/horario", ruim)[0], 400, ruim)
+        self.assertEqual(srv.config["horario"]["fim"], 20)   # o inválido não muda nada
+        self.assertEqual(self.req("GET", "/api/status")[1]["versao"], srv.VERSAO)
+
     def test_envio_direto_pede_confirmacao(self):
         c, r = self.envia("A")
         self.assertEqual((c, r.get("fora_horario")), (409, True)); self.assertEqual(srv.mensagens, {})

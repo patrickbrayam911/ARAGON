@@ -39,6 +39,7 @@ def carregar_env_local():
 
 carregar_env_local()
 PORT = int(os.environ.get("PAINEL_PORT", "8090"))
+VERSAO = "1.1.0"   # mudou? registre no CHANGELOG.md
 DADOS = os.path.join(HERE, "dados")
 DIR_BUSCAS = os.path.join(DADOS, "buscas")
 ARQ_LEADS = os.path.join(DADOS, "leads.json")
@@ -80,7 +81,8 @@ CONFIG_PADRAO = {"templates": [
      "texto": "Oi, tudo bem? Te mandei uma mensagem há alguns dias sobre a {nome} aparecer melhor na internet. "
                       "Se tiver interesse, te mostro um exemplo rápido. Se não for o momento, sem problema: é só avisar que eu não insisto."},
 ], "padrao": "apresentacao", "auto_contatado": True,
-   "envio": {"limite": 30, "intervalo": 30}}
+   "envio": {"limite": 30, "intervalo": 30},
+   "horario": {"inicio": 9, "fim": 18, "dias": [0, 1, 2, 3, 4]}}
 
 lock = threading.RLock()
 buscas = {}          # id -> busca
@@ -1237,22 +1239,54 @@ def estado_envio(agora=None):
     return {"dia": _dia(agora), "limite": limite, "intervalo": intervalo, "enviados_hoje": len(hoje),
             "restante": max(0, limite - len(hoje)), "espera": espera,
             "limite_max": LIMITE_MAX, "intervalo_min": INTERVALO_MIN, "fora_horario": fora_horario(agora),
-            "horario": {"inicio": HORARIO_INICIO, "fim": HORARIO_FIM}}
+            "horario": dict(zip(("inicio", "fim", "dias"), regras_horario()))}
 
 
 # Horário comercial para prospecção: primeiro contato e follow-up fora dele pedem confirmação extra.
-# Responder uma conversa que o lead puxou fica livre a qualquer hora.
-HORARIO_INICIO, HORARIO_FIM = 9, 18      # das 9h às 18h, segunda a sexta (feriados não entram)
+# Responder uma conversa que o lead puxou fica livre a qualquer hora. Ajustável em Configurações;
+# o padrão é segunda a sexta, das 9h às 18h (feriados não entram).
 DIAS_EXTENSO = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+
+
+def regras_horario():
+    """(início, fim, dias) do config, validados. dias: 0 = segunda … 6 = domingo."""
+    h = config.get("horario") or {}
+    try:
+        ini, fim = int(h.get("inicio", 9)), int(h.get("fim", 18))
+        dias = sorted({int(d) for d in h.get("dias", [0, 1, 2, 3, 4]) if 0 <= int(d) <= 6})
+    except (TypeError, ValueError):
+        ini, fim, dias = 9, 18, [0, 1, 2, 3, 4]
+    if not 0 <= ini < fim <= 24:
+        ini, fim = 9, 18
+    return ini, fim, dias or [0, 1, 2, 3, 4]
+
+
+def validar_horario(d):
+    """({inicio, fim, dias}, None) ou (None, erro) para o PUT /api/horario."""
+    try:
+        ini, fim = int(d.get("inicio")), int(d.get("fim"))
+        dias = sorted({int(x) for x in d.get("dias") or []})
+    except (TypeError, ValueError):
+        return None, "Informe início e fim como horas (0 a 24) e os dias da semana."
+    if not 0 <= ini < fim <= 24:
+        return None, "O início precisa ser antes do fim, entre 0h e 24h."
+    if not dias or any(not 0 <= x <= 6 for x in dias):
+        return None, "Escolha pelo menos um dia da semana."
+    return {"inicio": ini, "fim": fim, "dias": dias}, None
 
 
 def fora_horario(agora=None):
     """Motivo em texto se agora está fora do horário comercial; None se está dentro."""
+    ini, fim, dias = regras_horario()
     lt = time.localtime(agora or time.time())
-    if lt.tm_wday >= 5:
-        return f"Hoje é {DIAS_EXTENSO[lt.tm_wday]}. Mensagem de prospecção no fim de semana responde menos e incomoda mais: o melhor é deixar para segunda, a partir das {HORARIO_INICIO}h."
-    if not HORARIO_INICIO <= lt.tm_hour < HORARIO_FIM:
-        return f"Agora está fora do horário comercial ({HORARIO_INICIO}h às {HORARIO_FIM}h). O melhor é enviar no próximo dia útil, a partir das {HORARIO_INICIO}h."
+    proximo = next(DIAS_EXTENSO[(lt.tm_wday + i) % 7] for i in range(1, 8) if (lt.tm_wday + i) % 7 in dias)
+    if lt.tm_wday not in dias:
+        return (f"Hoje é {DIAS_EXTENSO[lt.tm_wday]}, fora dos seus dias de envio. Mensagem de prospecção fora do horário "
+                f"comercial responde menos e incomoda mais: o melhor é deixar para {proximo}, a partir das {ini}h.")
+    if lt.tm_hour < ini:
+        return f"Agora está fora do horário comercial ({ini}h às {fim}h). O melhor é esperar até as {ini}h."
+    if lt.tm_hour >= fim:
+        return f"Agora está fora do horário comercial ({ini}h às {fim}h). O melhor é enviar no próximo dia de envio ({proximo}), a partir das {ini}h."
     return None
 
 
@@ -1281,13 +1315,14 @@ FOLLOWUP_ALERTA = 3   # dias úteis: abaixo disso o follow-up vai para a frente 
 
 def prazo_followup(enviado_em, agora=None):
     """Até quando o follow-up ainda vale (MSG_JANELA depois da primeira mensagem).
-    `uteis`: dias úteis (seg a sex) de hoje até o último dia, contando os dois; 0 = já venceu."""
+    `uteis`: dias de envio (Configurações → Horário de envio) de hoje até o último dia, contando os dois; 0 = já venceu."""
     agora = agora or time.time()
     fim = enviado_em + MSG_JANELA
     dia, ultimo = datetime.date.fromtimestamp(agora), datetime.date.fromtimestamp(fim)
     if fim <= agora:
         return {"vence_dia": ultimo.isoformat(), "vence_em": 0, "uteis": 0, "urgente": True}
-    uteis = sum(1 for i in range((ultimo - dia).days + 1) if (dia + datetime.timedelta(days=i)).weekday() < 5)
+    dias_envio = regras_horario()[2]
+    uteis = sum(1 for i in range((ultimo - dia).days + 1) if (dia + datetime.timedelta(days=i)).weekday() in dias_envio)
     return {"vence_dia": ultimo.isoformat(), "vence_em": (ultimo - dia).days, "uteis": uteis,
             "urgente": uteis <= FOLLOWUP_ALERTA}
 
@@ -2493,7 +2528,7 @@ class H(BaseHTTPRequestHandler):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 return self._envia(200, f.read(), "text/html; charset=utf-8")
         if path == "/api/status":
-            return self._envia(200, {"motor": motor_ok(), "fila": len(fila)})
+            return self._envia(200, {"motor": motor_ok(), "fila": len(fila), "versao": VERSAO})
         if path == "/api/whatsapp/estado":
             return self._envia(200, evolution_estado())
         if path == "/api/mensagens":
@@ -2854,6 +2889,14 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 config["envio"] = {"limite": min(LIMITE_MAX, max(1, limite)),
                                    "intervalo": min(600, max(INTERVALO_MIN, intervalo))}
+            salvar_config()
+            return self._envia(200, estado_envio())
+        if self._rota() == "/api/horario":
+            h, erro = validar_horario(self._corpo())
+            if erro:
+                return self._envia(400, {"erro": erro})
+            with lock:
+                config["horario"] = h
             salvar_config()
             return self._envia(200, estado_envio())
         if self._rota() != "/api/config":

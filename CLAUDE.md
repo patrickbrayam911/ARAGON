@@ -55,8 +55,8 @@ A fila de envio manual fica em `http://localhost:8090/fila` (precisa de `painel/
 
 ## Ideias de evolução (só faça se o usuário pedir)
 
-- Filtros e pontuação de leads direto no painel (hoje o filtro é feito por você, via API).
-- Integração Evolution API não oficial: envio individual após revisão e confirmação explícita. Exige configuração local, QR/sessão protegida e atenção às regras do WhatsApp; nunca habilitar envio em lote ou automático. Já implementada (v2.3.8) e validada com envio real em 2026-12-02: fila com envio individual, aba Mensagens e limite diário no servidor. Detalhes e problemas conhecidos na seção "WhatsApp pela Evolution API" do README; boas práticas de envio em `docs/whatsapp-boas-praticas.md`.
+- Filtros e pontuação de leads direto no painel: já implementada (v1.1.0), com coluna Pontos e filtro Prioridade 70+ em Leads; `GET /api/leads` traz `score` e `score_motivos`.
+- Integração Evolution API não oficial: envio individual após revisão e confirmação explícita. Exige configuração local, QR/sessão protegida e atenção às regras do WhatsApp; nunca habilitar envio em lote ou automático. Já implementada (v2.3.8) e validada com envio real em 2026-12-02: fila com envio individual, aba Mensagens e limite diário no servidor. Detalhes e problemas conhecidos na seção "WhatsApp pela Evolution API" de `docs/GUIA-TECNICO.md`; boas práticas de envio em `docs/whatsapp-boas-praticas.md`.
 - Banco de dados (SQLite ou Postgres) no lugar de `leads.json`, se a base passar de alguns milhares de leads.
 - Hospedagem na Vercel: o painel atual não roda lá (depende de Docker, Python e arquivos locais). Exigiria front novo, banco externo e o scraper em uma VPS.
 

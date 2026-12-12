@@ -71,23 +71,26 @@ Faça isto uma vez, com calma. São 10 minutos que evitam o número ser banido.
 ### De manhã (9h): 5 minutos
 
 1. **Abra o Início.** O cartão **Hoje** mostra quantas mensagens já saíram, quantas respostas chegaram e a lista **O que fazer agora**, em ordem de prioridade. Siga a lista.
-2. **Trate as respostas** (aba **Mensagens**):
-   - **Pediu para parar:** clique em **Descartar e bloquear** no mesmo dia. O número nunca mais recebe mensagem, mesmo que volte numa busca nova. É obrigação pela LGPD.
-   - **Respostas para tratar:** cada resposta vem com uma sugestão (Interessado, Quer conversar, Pergunta, Já tem fornecedor). Clique em **Responder no WhatsApp** para continuar a conversa no seu celular. Quando marcar uma conversa, clique em **Marcar Reunião**. A sugestão é automática e pode errar: leia a resposta antes de decidir.
+2. **Trate as respostas** (quadro **Respostas para tratar**, no topo do Início; o número vermelho no menu é quantas estão lá):
+   - **Pediu para parar:** aparece primeiro, em vermelho. Clique em **Bloquear número** (e confirme) no mesmo dia. O número nunca mais recebe mensagem, mesmo que volte numa busca nova. É obrigação pela LGPD.
+   - **As outras respostas** vêm com uma sugestão (Interessado, Quer conversar, Pergunta, Já tem fornecedor). Clique em **Responder no WhatsApp** para continuar a conversa no seu celular. Quando marcar uma conversa, clique em **Marcar Reunião**. A sugestão é automática e pode errar: leia a resposta antes de decidir.
+   - **Nada a fazer** ("obrigado", figurinha, despedida): clique em **Marcar como lida** (pode deixar uma nota, como "só se despediu"). Sai da lista sem mudar a etapa do lead e volta se a pessoa escrever de novo. Com várias, use **Marcar todas como lidas**.
    - **Envio incerto:** se aparecer o aviso, confira no WhatsApp se a mensagem saiu e marque **Saiu** ou **Não saiu**.
 
 ### Preparar e aprovar as mensagens: 15 a 20 minutos
 
 3. Vá em **Prospecção → Aprovar envios**.
 4. Prepare os rascunhos de um destes jeitos:
-   - **Pelo painel:** escolha **Follow-up** e clique em **Gerar rascunhos** (quem não respondeu há 3 dias ou mais vem primeiro). Depois escolha **Primeiro contato**, coloque quantos quer (por exemplo, 10) e clique em **Gerar rascunhos** de novo. O painel escolhe os leads com melhor chance (sem site, nota alta, muitas avaliações) e alterna entre os seus modelos.
+   - **Pelo painel:** escolha **Follow-up** e clique em **Gerar rascunhos** (quem não respondeu há 3 dias ou mais vem primeiro). Depois escolha **Primeiro contato**, coloque quantos quer (por exemplo, 10) e clique em **Gerar rascunhos** de novo. O painel escolhe os leads com maior **pontuação** (sem site, WhatsApp, nota, avaliações e o quanto aquele nicho costuma responder) e alterna entre os seus modelos.
    - **Pelo agente:** peça "monte a lista de hoje com 15 mensagens" (veja a [seção 5](#5-usando-com-um-agente-claude-code)). Ele escreve textos sob medida para cada empresa.
 5. Para cada rascunho:
    - Leia o texto. Se quiser, edite direto na caixa.
    - **Aprovar e enviar:** a mensagem sai pelo seu WhatsApp para aquela empresa, e o lead passa para Contatado.
    - **Pular:** deixa para o fim da fila (o rascunho continua lá).
    - **Descartar rascunho:** apaga o texto. O lead não muda.
-6. Depois de cada envio, o botão mostra **Aguarde Xs**: é o intervalo entre mensagens, de propósito. Quando chegar ao limite do dia, o botão avisa e para.
+   - **Prazo** (só follow-up): até quando o follow-up ainda vale. Em amarelo, está perto do fim; esses vêm primeiro na fila.
+6. Fora do seu **horário de envio** (padrão: segunda a sexta, das 9h às 18h; mude em **Configurações**), aparece uma faixa amarela e o primeiro clique em **Aprovar e enviar** não envia: o botão vira **Enviar mesmo assim**. Fim de semana e noite respondem menos e incomodam mais; o melhor é esperar. Respostas a quem falou com você saem a qualquer hora.
+7. Depois de cada envio, o botão mostra **Aguarde Xs**: é o intervalo entre mensagens, de propósito. Quando chegar ao limite do dia, o botão avisa e para.
 
 Rascunho que não foi aprovado hoje continua lá amanhã.
 
@@ -101,15 +104,17 @@ Acima do rascunho, os filtros **Todos**, **Primeiro contato**, **Follow-up** e *
 
 ### No fim do dia (ou na sexta): 5 minutos
 
-7. Olhe **Mensagens**: quantas foram entregues, lidas e respondidas.
-8. Olhe **Desempenho**: a taxa de resposta por modelo, categoria e cidade. Com menos de 10 envios num grupo, os números ainda variam muito; compare só quando tiver volume.
-9. Se a entrega e as respostas estiverem saudáveis, aumente aos poucos, até 20 a 30 por dia. Se aparecerem muitas mensagens paradas em "enviada" ou vários pedidos para parar, pare 2 ou 3 dias e reveja os textos.
+8. Olhe **Mensagens**: quantas foram entregues, lidas e respondidas.
+9. Olhe **Desempenho**: a taxa de resposta por modelo, categoria e cidade. Com menos de 10 envios num grupo, os números ainda variam muito; compare só quando tiver volume.
+10. Se a entrega e as respostas estiverem saudáveis, aumente aos poucos, até 20 a 30 por dia. Se aparecerem muitas mensagens paradas em "enviada" ou vários pedidos para parar, pare 2 ou 3 dias e reveja os textos.
 
 ### O que acontece sozinho
 
 - **Respostas:** o painel confere o WhatsApp a cada 30 segundos. Quem responde passa para **Respondeu** e aparece em Respostas para tratar.
 - **Follow-up:** quem não respondeu em 3 dias entra na lista de follow-up. Cada lead recebe no máximo um. Depois de 14 dias sem resposta, sai da lista.
 - **Buscas agendadas:** rodam nos dias e horários marcados.
+- **Motor travado:** se a busca parar de trazer resultado por 6 minutos, o painel guarda o que já coletou, reinicia o motor e segue a fila.
+- **Pontuação:** a nota de cada nicho se ajusta conforme as respostas chegam.
 - **Backup:** uma cópia dos seus dados por dia em `painel/backups/`, guardando 30 dias.
 
 O que **nunca** acontece sozinho: enviar mensagem, mudar status por causa de uma resposta, fechar negócio e desbloquear um número.
@@ -162,17 +167,17 @@ O agente **prepara**, você **aprova**. Ele não consegue enviar mensagem: o pai
 
 | Tela | Para quê |
 |---|---|
-| **Início** | Resumo do dia (cartão Hoje), números da base, funil e atividade recente. |
+| **Início** | Respostas para tratar (no topo), resumo do dia (cartão Hoje), números da base, funil e atividade recente. |
 | **Clientes** | O que você vendeu, recebeu e tem a receber; registrar pagamento, reparcelar e preparar lembrete. |
 | **Nova busca** | Buscar empresas no Google Maps, agora ou toda semana. |
 | **Buscas** | Histórico das buscas e buscas agendadas. |
-| **Leads** | A base inteira, com filtros. Clique num lead para abrir a ficha (dados, histórico, anotações, botão WhatsApp, editar, bloquear). |
+| **Leads** | A base inteira, com filtros e a coluna **Pontos** (0 a 100; filtro **Prioridade 70+**). Clique num lead para abrir a ficha (dados, histórico, anotações, botão WhatsApp, editar, bloquear). |
 | **Funil de vendas** | Os leads por etapa, em colunas. |
 | **Aprovar envios** | Onde as mensagens saem: gerar, revisar e aprovar uma por uma. O número vermelho no menu é quantos rascunhos estão esperando. |
 | **Mensagens** | Tudo o que foi enviado: entregue, lida, respondida. Respostas para tratar e pedidos para parar. |
 | **Desempenho** | Taxa de resposta por tipo (primeiro contato ou follow-up), modelo, categoria e cidade. |
 | **Modelos** | Os textos de mensagem e quais vão para o follow-up. |
-| **Configurações** | Motor, seus dados, backup automático e números bloqueados. |
+| **Configurações** | Motor, seus dados, backup automático, horário de envio, números bloqueados e a versão instalada. |
 | **Fila** (botão no topo) | Conectar o WhatsApp (QR), ajustar limite e intervalo e o modo antigo de envio, um lead por vez. |
 
 ## 8. Quando algo dá errado
@@ -180,6 +185,8 @@ O agente **prepara**, você **aprova**. Ele não consegue enviar mensagem: o pai
 | O que aparece | O que fazer |
 |---|---|
 | "WhatsApp desconectado" | Abra a **Fila** e clique em **Conectar WhatsApp (QR)**. Se não aparecer o QR, rode `docker compose --profile whatsapp up -d`. |
+| "Fora do horário comercial" / "Enviar mesmo assim" | Normal: você está fora do horário de envio. Deixe para o próximo dia de envio ou ajuste o horário em **Configurações**. |
+| Busca parada em "rodando" por muito tempo | O painel resolve sozinho em alguns minutos (guarda o parcial e reinicia o motor). Se aparecer "Não consegui reiniciar o motor", rode `docker restart gmaps-scraper`. |
 | Botão "Aguarde Xs" | Normal: é o intervalo entre envios. Espere a contagem. |
 | "Limite do dia atingido" | Normal: o contador zera à meia-noite. Os rascunhos ficam para amanhã. |
 | "Este número não tem WhatsApp" | Nada foi enviado nem contado. Descarte o rascunho; se quiser, ligue ou mande e-mail pela ficha do lead. |
@@ -187,7 +194,7 @@ O agente **prepara**, você **aprova**. Ele não consegue enviar mensagem: o pai
 | "Este rascunho não pode mais ser enviado" | O lead mudou (respondeu, foi descartado ou bloqueado). Descarte o rascunho. |
 | "Motor desligado" | Abra o Docker e rode `docker compose up -d`. |
 | O painel não abre | Linux: `scripts/painel-servico.sh status` e, se preciso, `scripts/painel-servico.sh reiniciar`. Sem o serviço: `python3 painel/server.py --sem-navegador`. |
-| Perdi ou estraguei os dados | Pare o painel, renomeie `painel/dados` e descompacte o backup do dia em `painel/dados` (detalhes no README, seção "Backup automático"). |
+| Perdi ou estraguei os dados | Pare o painel, renomeie `painel/dados` e descompacte o backup do dia em `painel/dados` (detalhes no [Guia técnico](GUIA-TECNICO.md#backup-automático)). |
 
 ## 9. Cuidados com dados e com o seu número
 

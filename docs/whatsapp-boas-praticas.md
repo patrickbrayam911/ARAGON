@@ -54,4 +54,4 @@ docker compose --profile whatsapp up -d   # sobe motor + Evolution (ou docker-co
 python3 painel/test_painel.py          # testes do painel
 ```
 
-Detalhes técnicos da integração estão na seção "WhatsApp pela Evolution API" do [README](../README.md).
+Detalhes técnicos da integração estão na seção "WhatsApp pela Evolution API" do [Guia técnico](GUIA-TECNICO.md#whatsapp-pela-evolution-api).
