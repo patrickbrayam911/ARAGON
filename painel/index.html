@@ -1186,8 +1186,24 @@ async function desenhaTratar(){
           ${x.classe!=="ja_tem"?`<button class="btn sm" data-tr="${esc(x.lead_id)}" data-st="reuniao">Marcar Reunião</button>`:""}
           ${x.classe==="ja_tem"?`<button class="btn sm danger" data-tr="${esc(x.lead_id)}" data-st="descartado">Descartar</button>`:""}
           <button class="btn sm" data-ficha="${esc(x.lead_id)}">Abrir ficha</button>
+          <button class="btn sm" data-ok="${esc(x.lead_id)}" title="Tira da lista sem mudar o funil. Se a pessoa mandar outra mensagem, ela volta.">${ic("check")}Já tratei</button>
+        </div>
+        <div class="row" data-okbox="${esc(x.lead_id)}" style="gap:6px;margin-top:8px;display:none">
+          <input class="in" style="flex:1;min-width:180px" maxlength="500" placeholder="Nota opcional, ex.: só se despediu" aria-label="Nota sobre a resposta">
+          <button class="btn sm pri" data-okenv="${esc(x.lead_id)}">Confirmar</button>
         </div></div>`; }).join("")}</div></div>`;
   $$("[data-ficha]").forEach(b => b.onclick = () => abreLead(b.dataset.ficha));
+  const caixaOk = lid => $$("[data-okbox]").find(e => e.dataset.okbox === lid);
+  $$("[data-ok]").forEach(b => b.onclick = () => {
+    const box = caixaOk(b.dataset.ok); box.style.display = "flex"; box.querySelector("input").focus(); });
+  const tratar = async lid => {
+    const box = caixaOk(lid), bt = box.querySelector("button"); bt.disabled = true;
+    try{ await api(`/api/leads/${encodeURIComponent(lid)}/tratada`,{method:"POST",body:{nota:box.querySelector("input").value}});
+      toast("Resposta marcada como tratada"); desenhaTratar(); carregaResumo(); carregaResp().then(renderNav); }
+    catch(err){ bt.disabled = false; toast(err.message); }
+  };
+  $$("[data-okenv]").forEach(b => b.onclick = () => tratar(b.dataset.okenv));
+  $$("[data-okbox] input").forEach(i => i.onkeydown = e => { if(e.key==="Enter") tratar(i.closest("[data-okbox]").dataset.okbox); });
   $$("[data-tr]").forEach(b => b.onclick = async () => {
     const st = b.dataset.st, lid = b.dataset.tr;
     try{
@@ -1201,7 +1217,7 @@ async function desenhaTratar(){
 // ═════════════ APROVAR ENVIOS ═════════════
 // Rascunhos preparados pelo agente (API) ou pelo botão Gerar. Nada sai sem o clique em
 // "Aprovar e enviar" aqui: o servidor recusa envio que não venha desta página.
-const AP = { pulados: [], tick: null, filtro: "todos" };
+const AP = { pulados: [], tick: null, filtro: "todos", foraOk: null };
 const TIPO_RASC = { primeiro: "Primeiro contato", followup: "Follow-up", resposta: "Resposta" };
 VIEWS.aprovar = async () => {
   crumbs([["Prospecção","#/buscas"],["Aprovar envios"]]);
@@ -1227,6 +1243,7 @@ VIEWS.aprovar = async () => {
   $("#page").innerHTML = `<div class="ph"><div><h1>Aprovar envios</h1><p>Mensagens preparadas pelo agente ou pelos seus modelos. Cada uma só sai quando você aprova. Hoje: <b>${env.enviados_hoje} de ${env.limite}</b> envios.</p></div>
     <div class="acts">${gerar}</div></div>
     ${!wa.conectado?`<div class="note err" style="margin-bottom:16px">${ic("flag")}<span><b>WhatsApp desconectado.</b> Conecte pela <a href="/fila">fila de envio</a> (botão Conectar WhatsApp) antes de aprovar.</span></div>`:""}
+    ${env.fora_horario&&rs.some(x=>x.tipo!=="resposta")?`<div class="note" style="margin-bottom:16px">${ic("flag")}<span><b>Fora do horário comercial.</b> ${esc(env.fora_horario)} Respostas a quem falou com você podem sair normalmente.</span></div>`:""}
     ${S.nRasc ? filtros : ""}
     ${!r ? `<div class="card"><div class="empty" style="padding:60px 20px"><div class="ic">${ic("check")}</div><b>Nenhum rascunho esperando aprovação</b>Peça ao agente "monte a lista de hoje" ou use <b>Gerar rascunhos</b> acima: os leads com melhor chance recebem um texto a partir dos seus modelos, alternando entre eles.</div></div>` : `
     <div class="grid" style="grid-template-columns:${innerWidth<900?"1fr":"minmax(0,1fr) 320px"};align-items:start">
@@ -1272,17 +1289,23 @@ VIEWS.aprovar = async () => {
       : `<span class="muted">Nenhuma mensagem encontrada no WhatsApp conectado. Abra o lead e use <b>Ver conversa → Escolher a conversa</b>.</span>`);
   }).catch(err => { const el = $("#apConversa"); if(el) el.innerHTML = `<span class="muted">Não consegui ler a conversa: ${esc(err.message)}</span>`; });
   const btn = $("#apEnv");
+  const foraPede = () => env.fora_horario && r.tipo !== "resposta" && AP.foraOk !== r.id;
   const atualiza = () => {
     if(!btn || r.invalido || !wa.conectado) return;
     const falta = Math.ceil(env.espera - (Date.now()-envEm)/1000);
     if(env.restante <= 0){ btn.disabled = true; btn.innerHTML = `${ic("wa")}Limite do dia atingido`; return; }
     btn.disabled = falta > 0;
-    btn.innerHTML = falta > 0 ? `${ic("wa")}Aguarde ${falta}s` : `${ic("wa")}Aprovar e enviar`;
+    btn.innerHTML = falta > 0 ? `${ic("wa")}Aguarde ${falta}s` : AP.foraOk === r.id ? `${ic("wa")}Enviar mesmo assim` : `${ic("wa")}Aprovar e enviar`;
   };
   atualiza(); AP.tick = setInterval(() => rota().v==="aprovar" ? atualiza() : clearInterval(AP.tick), 1000);
   btn.onclick = async () => {
+    if(foraPede()){   // fora do horário: um segundo clique, consciente, para primeiro contato e follow-up
+      AP.foraOk = r.id; atualiza();
+      $("#apAviso").innerHTML = `<span style="color:var(--err)">${esc(env.fora_horario)} Se quiser enviar mesmo assim, clique em <b>Enviar mesmo assim</b>.</span>`;
+      return;
+    }
     btn.disabled = true; clearInterval(AP.tick); btn.innerHTML = `${ic("wa")}Enviando…`;
-    try{ await api(`/api/rascunhos/${r.id}/enviar`,{method:"POST",body:{confirmado:true, texto:$("#apTxt").value}});
+    try{ await api(`/api/rascunhos/${r.id}/enviar`,{method:"POST",body:{confirmado:true, texto:$("#apTxt").value, fora_horario_ok: AP.foraOk === r.id}});
       toast(`Enviado para ${r.lead.nome}`); await carregaLeads(); VIEWS.aprovar(); }
     catch(err){
       $("#apAviso").innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`;

@@ -297,9 +297,11 @@ async function enviei(){
   const l = atual(); if (!l || st.aberto !== l.id) return;
   const followup = ehFu();
   if (!confirm(`Enviar ${followup ? "o follow-up" : "esta mensagem"} para ${l.nome}?`)) return;
+  // fora do horário comercial (noite ou fim de semana): o servidor pede uma confirmação a mais
+  if (env.fora_horario && !confirm(`${env.fora_horario}\n\nEnviar mesmo assim?`)) return;
   $("#bEnviei").disabled = true;
   try {
-    const r = await api("/api/whatsapp/enviar", "POST", {lead_id:l.id, texto:$("#msg").value, confirmado:true, followup, modelo:modelo(l)?.id});
+    const r = await api("/api/whatsapp/enviar", "POST", {lead_id:l.id, texto:$("#msg").value, confirmado:true, followup, modelo:modelo(l)?.id, fora_horario_ok:!!env.fora_horario});
     if (followup) delete fuById[l.id]; else l.status = "contatado";
     usaEnvio(r.envio); avanca();
   } catch (e) {

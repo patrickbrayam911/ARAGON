@@ -1234,7 +1234,24 @@ def estado_envio(agora=None):
     espera = max(0, int(ultimo + intervalo - agora + 0.999))
     return {"dia": _dia(agora), "limite": limite, "intervalo": intervalo, "enviados_hoje": len(hoje),
             "restante": max(0, limite - len(hoje)), "espera": espera,
-            "limite_max": LIMITE_MAX, "intervalo_min": INTERVALO_MIN}
+            "limite_max": LIMITE_MAX, "intervalo_min": INTERVALO_MIN, "fora_horario": fora_horario(agora),
+            "horario": {"inicio": HORARIO_INICIO, "fim": HORARIO_FIM}}
+
+
+# Horário comercial para prospecção: primeiro contato e follow-up fora dele pedem confirmação extra.
+# Responder uma conversa que o lead puxou fica livre a qualquer hora.
+HORARIO_INICIO, HORARIO_FIM = 9, 18      # das 9h às 18h, segunda a sexta (feriados não entram)
+DIAS_EXTENSO = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+
+
+def fora_horario(agora=None):
+    """Motivo em texto se agora está fora do horário comercial; None se está dentro."""
+    lt = time.localtime(agora or time.time())
+    if lt.tm_wday >= 5:
+        return f"Hoje é {DIAS_EXTENSO[lt.tm_wday]}. Mensagem de prospecção no fim de semana responde menos e incomoda mais: o melhor é deixar para segunda, a partir das {HORARIO_INICIO}h."
+    if not HORARIO_INICIO <= lt.tm_hour < HORARIO_FIM:
+        return f"Agora está fora do horário comercial ({HORARIO_INICIO}h às {HORARIO_FIM}h). O melhor é enviar no próximo dia útil, a partir das {HORARIO_INICIO}h."
+    return None
 
 
 def bloqueio_envio(agora=None):
@@ -1623,8 +1640,14 @@ def gerar_rascunhos(tipo="primeiro", n=10, cidade="", sem_site=False):
     return criados, erros
 
 
-def enviar_rascunho(rid, texto=None):
+def enviar_rascunho(rid, texto=None, fora_horario_ok=False):
     """Chamado só pela tela Aprovar (o handler confere que veio do navegador)."""
+    with lock:
+        r = rascunhos.get(rid)
+        prospeccao = bool(r and r["estado"] == "pendente" and r["tipo"] != "resposta")
+    motivo = fora_horario() if prospeccao and not fora_horario_ok else None
+    if motivo:
+        return 409, {"erro": motivo, "fora_horario": True}
     with lock:
         r = rascunhos.get(rid)
         if not r or r["estado"] != "pendente":
@@ -1699,6 +1722,8 @@ def respostas_para_tratar():
             # Reunião e cliente (Fechado) só entram quando a conversa segue pelo painel (rascunho de resposta)
             if l["status"] not in ("contatado", "respondeu") and not (l["status"] in ("reuniao", "fechado") and r["dono"] in em_conversa):
                 continue
+            if (l.get("resposta_tratada") or 0) >= r["t"]:   # o usuário marcou "Já tratei"
+                continue
             ultimo = max([enviado.get(lid, 0)] + [e["t"] for e in l.get("historico", []) if e["tipo"] == "whatsapp"])
             if ultimo > r["t"]:   # já respondemos depois da última mensagem dele
                 continue
@@ -1709,6 +1734,23 @@ def respostas_para_tratar():
                         "classe": classe, "rotulo": rotulo, "acao": acao, "dica": dica,
                         "rascunho_pendente": _pendente(lid)})
     return sorted(out, key=lambda x: -x["t"])
+
+
+def marcar_tratada(lid, nota=""):
+    """"Já tratei": tira a última resposta do lead da lista, sem mexer no funil. Se ele mandar
+    outra mensagem depois, volta para a lista. Devolve (código HTTP, corpo)."""
+    nota = str(nota or "").strip()[:500]
+    with lock:
+        l = leads.get(lid)
+        if not l:
+            return 404, {"erro": "Lead não encontrado."}
+        reais = [r for r in respostas_lead(lid) if not r["auto"]]
+        if not reais:
+            return 400, {"erro": "Este lead não tem resposta para tratar."}
+        l["resposta_tratada"] = reais[-1]["t"]
+        registrar(l, "nota", "Resposta tratada" + (f": {nota}" if nota else " (sem nada a responder)"))
+    salvar_leads()
+    return 200, {"ok": True, "lead_id": lid}
 
 
 # ── Clientes e pagamentos ───────────────────────────────────────────────────────
@@ -2497,13 +2539,16 @@ class H(BaseHTTPRequestHandler):
             d = self._corpo()
             if d.get("confirmado") is not True:
                 return self._envia(400, {"erro": "Confirme o envio da mensagem."})
-            return self._envia(*enviar_rascunho(m.group(1), d.get("texto")))
+            return self._envia(*enviar_rascunho(m.group(1), d.get("texto"), d.get("fora_horario_ok") is True))
         if path == "/api/whatsapp/enviar":
             if not self._do_navegador():
                 return self._envia(403, {"erro": MSG_SO_NAVEGADOR})
             d = self._corpo()
             if d.get("confirmado") is not True:
                 return self._envia(400, {"erro": "Confirme o envio da mensagem."})
+            motivo = fora_horario()
+            if motivo and d.get("fora_horario_ok") is not True:   # a fila só envia primeiro contato e follow-up
+                return self._envia(409, {"erro": motivo, "fora_horario": True})
             return self._envia(*enviar_whatsapp(str(d.get("lead_id") or ""), str(d.get("texto") or "").strip(),
                                                 d.get("followup") is True, d.get("modelo")))
 
@@ -2545,6 +2590,9 @@ class H(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/leads/([\w-]+)/conversa", path)
         if m:   # vincular à mão a conversa cujo telefone o WhatsApp não informou
             return self._envia(*vincular_conversa(m.group(1), self._corpo().get("chat_lid")))
+        m = re.fullmatch(r"/api/leads/([\w-]+)/tratada", path)
+        if m:
+            return self._envia(*marcar_tratada(m.group(1), self._corpo().get("nota")))
         m = re.fullmatch(r"/api/leads/([\w-]+)/evento", path)
         if m and m.group(1) in leads:
             d, l = self._corpo(), leads[m.group(1)]

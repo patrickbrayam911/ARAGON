@@ -61,10 +61,11 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/followup` | Quem já pode receber o follow-up e quantos ainda esperam os 3 dias |
 | `GET /api/mensagens` | Envios pela Evolution com entrega, leitura, respostas e `optout` |
 | `GET /api/desempenho?dias=30` | Taxa de resposta por tipo, modelo, categoria e cidade |
-| `GET /api/envio` | Limite do dia, enviados hoje, restante e espera |
+| `GET /api/envio` | Limite do dia, enviados hoje, restante, espera e `fora_horario` (texto se agora é noite ou fim de semana; `null` em dia útil das 9h às 18h) |
 | `POST /api/bloqueados` | `{"lead_id", "motivo"}` bloqueia o número de quem pediu para parar |
 | `GET /api/resumo` | Resumo do dia: enviados, respostas, para tratar, rascunhos, follow-ups prontos, leads disponíveis e `afazer` (lista do que fazer agora) |
 | `GET /api/respostas` | Respostas a tratar com `classe` sugerida (`parar`, `reuniao`, `ja_tem`, `interesse`, `duvida`, `outro`), `acao` e `dica` |
+| `POST /api/leads/{id}/tratada` | `{"nota"?}` "Já tratei": tira a última resposta da lista sem mudar o funil (volta se o lead mandar outra). Só com aprovação do usuário |
 | `GET /api/agendas`, `POST /api/agendas` | Buscas que se repetem: mesmo corpo de `POST /api/buscas` mais `dias` (0 = segunda … 6 = domingo) e `hora` (`HH:MM`) |
 | `PATCH /api/agendas/{id}`, `DELETE /api/agendas/{id}` | `{"ativo": false}` pausa; DELETE apaga a agenda (as buscas já feitas ficam) |
 
@@ -96,7 +97,7 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 
 ### 2. Montar a lista de hoje ("monte a lista de hoje", "prepare as mensagens")
 
-1. Confira o dia: `GET /api/envio` (quantos ainda cabem hoje) e `GET /api/rascunhos` (o que já está esperando aprovação). Não prepare mais do que cabe no dia somado ao que já está pendente. Na primeira semana de um número novo, prefira 10 a 15 por dia.
+1. Confira o dia: `GET /api/envio` (se `fora_horario` vier preenchido, diga que primeiro contato e follow-up ficam para o próximo dia útil; o painel pede confirmação extra para enviar fora do horário, e responder conversas continua livre) (quantos ainda cabem hoje) e `GET /api/rascunhos` (o que já está esperando aprovação). Não prepare mais do que cabe no dia somado ao que já está pendente. Na primeira semana de um número novo, prefira 10 a 15 por dia.
 2. **Follow-up primeiro:** `GET /api/candidatos?tipo=followup`. São leads que receberam a primeira mensagem há 3 a 14 dias e não responderam; cada um recebe no máximo um follow-up.
 3. **Primeiro contato:** `GET /api/candidatos?tipo=primeiro&n=...`. A ordem já é a de prioridade: sem site próprio, depois nota e avaliações.
 4. Escreva os textos (passo 3) e crie os rascunhos com `POST /api/rascunhos`, todos numa chamada só (`itens`), com `motivo` curto (por que esse lead).

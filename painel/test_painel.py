@@ -17,9 +17,10 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "ARQ_RASC", "evolution_request", "avisar")}
+        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "ARQ_RASC", "evolution_request", "avisar", "fora_horario")}
         self.avisos = []
-        srv.avisar = lambda titulo, texto: self.avisos.append(titulo)   # nada de aviso de verdade na área de trabalho
+        srv.avisar = lambda titulo, texto: self.avisos.append(titulo)
+        srv.fora_horario = lambda agora=None: None   # os testes de envio rodam em qualquer dia e hora   # nada de aviso de verdade na área de trabalho
         srv.ARQ_MSGS, srv.ARQ_LEADS, srv.ARQ_CONFIG, srv.ARQ_BLOQ, srv.ARQ_RASC = (
             os.path.join(self.tmp, n) for n in ("m.json", "l.json", "c.json", "b.json", "r.json"))
         srv.leads.clear(); srv.mensagens.clear(); srv.whatsapp_envios_ativos.clear(); srv.bloqueados.clear()
@@ -920,6 +921,67 @@ class RespostasEResumo(ServidorHTTP):
         self.assertIn("Bloquear 1 número", r["afazer"][0])
         self.assertTrue(any("Responder 1 lead" in x and "Lead A" in x for x in r["afazer"]))
         self.assertTrue(any("Aprovar 1 rascunho" in x for x in r["afazer"]))
+
+
+class JaTratei(RespostasEResumo):
+    """"Já tratei" tira a resposta da lista sem mudar o funil; mensagem nova do lead traz de volta."""
+
+    def test_marca_e_volta_com_mensagem_nova(self):
+        self.resposta("A", "Obrigada", status="fechado")
+        srv.mensagens["MA"]["resposta"] = True
+        self.resposta("B", "Bom dia")
+        c, _ = self.req("POST", "/api/leads/A/tratada", {"nota": "só se despediu"}, navegador=False)
+        self.assertEqual(c, 200)
+        self.assertEqual([x["lead_id"] for x in self.req("GET", "/api/respostas")[1]], ["B"])
+        self.assertEqual(srv.leads["A"]["status"], "fechado")   # o funil não muda
+        self.assertEqual(srv.leads["A"]["historico"][-1]["txt"], "Resposta tratada: só se despediu")
+        srv.mensagens["MA"]["respostas"].append({"id": "RA2", "t": time.time() - 5, "texto": "Quando vence?"})
+        self.assertIn("A", [x["lead_id"] for x in self.req("GET", "/api/respostas")[1]])
+
+    def test_sem_resposta_ou_lead(self):
+        self.assertEqual(self.req("POST", "/api/leads/A/tratada", {})[0], 400)
+        self.assertEqual(self.req("POST", "/api/leads/NAO/tratada", {})[0], 404)
+        self.resposta("A", "Valeu")
+        self.req("POST", "/api/leads/A/tratada", {})
+        self.assertEqual(srv.leads["A"]["historico"][-1]["txt"], "Resposta tratada (sem nada a responder)")
+
+
+class HorarioComercial(ServidorHTTP):
+    """Primeiro contato e follow-up fora do horário pedem confirmação extra; resposta sai livre."""
+
+    def setUp(self):
+        super().setUp()
+        self.fora = "Hoje é sábado."
+        srv.fora_horario = lambda agora=None: self.fora
+
+    def test_regra(self):
+        f = self._orig["fora_horario"]
+        t = lambda dia, hora: time.mktime((2026, 12, dia, hora, 0, 0, 0, 0, -1))
+        self.assertIsNone(f(t(14, 10)))              # segunda, 10h
+        self.assertIn("sábado", f(t(12, 10)))
+        self.assertIn("domingo", f(t(13, 10)))
+        self.assertIn("horário comercial", f(t(14, 8)))
+        self.assertIn("horário comercial", f(t(14, 18)))
+        self.assertIsNone(f(t(18, 17)))              # sexta, 17h
+
+    def test_envio_direto_pede_confirmacao(self):
+        c, r = self.envia("A")
+        self.assertEqual((c, r.get("fora_horario")), (409, True)); self.assertEqual(srv.mensagens, {})
+        c, _ = self.req("POST", "/api/whatsapp/enviar", {"lead_id": "A", "texto": "Oi", "confirmado": True, "fora_horario_ok": True})
+        self.assertEqual(c, 200)
+        self.assertEqual(self.req("GET", "/api/envio")[1]["fora_horario"], self.fora)
+
+    def test_rascunho(self):
+        r1, _ = srv.criar_rascunho("A", "Oi A")
+        c, r = self.req("POST", f"/api/rascunhos/{r1['id']}/enviar", {"confirmado": True})
+        self.assertEqual((c, srv.rascunhos[r1["id"]]["estado"]), (409, "pendente"))
+        c, _ = self.req("POST", f"/api/rascunhos/{r1['id']}/enviar", {"confirmado": True, "fora_horario_ok": True})
+        self.assertEqual(c, 200)
+        self.passa_tempo(600)   # intervalo entre envios
+        srv.leads["B"]["status"] = "fechado"
+        r2, erro = srv.criar_rascunho("B", "Combinado, obrigado!", "resposta")
+        self.assertIsNone(erro)
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{r2['id']}/enviar", {"confirmado": True})[0], 200)
 
 
 class Conversa(ServidorHTTP):
