@@ -235,7 +235,7 @@ function desenha(){
       <h2>${esc(l.nome)}</h2>
       <p class="sub">${esc([l.categoria, l.bairro, l.cidade].filter(Boolean).join(" · "))}</p>
       <div class="tags">
-        ${ehFu() ? `<span class="tag w">Follow-up${fuById[l.id] ? `: 1ª mensagem há ${fuById[l.id].dias} dias` : ""}</span>` : ""}
+        ${ehFu() ? `<span class="tag w">Follow-up${fuById[l.id] ? `: 1ª mensagem há ${fuById[l.id].dias} dias, prazo até ${fuById[l.id].vence_dia.slice(8)}/${fuById[l.id].vence_dia.slice(5,7)}${fuById[l.id].urgente ? " (perto do fim)" : ""}` : ""}</span>` : ""}
         ${l.site ? `<span class="tag">Tem site</span>` : `<span class="tag g">Sem site</span>`}
         ${l.nota ? `<span class="tag">Nota ${esc(l.nota)} (${esc(l.avaliacoes || 0)} avaliações)</span>` : ""}
         <span class="tag">${esc(m?.nome || "Sem modelo")}</span>

@@ -1158,8 +1158,9 @@ function hojeHtml(){
   const n = (v, l) => `<div><div class="xs muted">${l}</div><div style="font-size:20px;font-weight:700" class="num">${fN(v)}</div></div>`;
   return `<div class="card"><div class="card-h"><h3>Hoje</h3><span class="muted sm" style="margin-left:auto">${r.dia.split("-").reverse().join("/")}</span></div><div class="card-b">
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:${r.afazer.length?14:0}px">
-      ${n(r.enviados_hoje, `Enviados (de ${r.limite})`)}${n(r.respostas_hoje, "Respostas hoje")}${n(r.para_tratar, "Para tratar")}${n(r.rascunhos_pendentes, "Rascunhos")}${n(r.followups_prontos, "Follow-ups prontos")}${n(r.novos_leads_hoje, "Leads novos hoje")}
+      ${n(r.enviados_hoje, `Enviados (de ${r.limite})`)}${n(r.respostas_hoje, "Respostas hoje")}${n(r.para_tratar, "Para tratar")}${n(r.rascunhos_pendentes, "Rascunhos")}${n(r.followups_prontos, "Follow-ups prontos")}${r.followups_vencendo?n(r.followups_vencendo, "Follow-ups perto do prazo"):""}${n(r.novos_leads_hoje, "Leads novos hoje")}
     </div>
+    ${r.followups_perdidos_semana?`<div class="xs muted" style="margin-bottom:10px">${fN(r.followups_perdidos_semana)} follow-up${r.followups_perdidos_semana>1?"s perderam":" perdeu"} o prazo de 14 dias nesta semana sem ser enviado.</div>`:""}
     ${r.afazer.length?`<div class="sm"><b>O que fazer agora</b><ol style="margin:6px 0 0;padding-left:20px">${r.afazer.map(a=>`<li style="margin:3px 0">${esc(a)}</li>`).join("")}</ol></div>`:`<div class="muted sm">Nada pendente por agora.</div>`}
   </div></div>`;
 }
@@ -1219,6 +1220,9 @@ async function desenhaTratar(){
 // "Aprovar e enviar" aqui: o servidor recusa envio que não venha desta página.
 const AP = { pulados: [], tick: null, filtro: "todos", foraOk: null };
 const TIPO_RASC = { primeiro: "Primeiro contato", followup: "Follow-up", resposta: "Resposta" };
+const DIA_CURTO = ["dom","seg","ter","qua","qui","sex","sáb"];
+const fPrazo = p => { const d = new Date(p.vence_dia+"T12:00"); return `${DIA_CURTO[d.getDay()]} ${p.vence_dia.slice(8)}/${p.vence_dia.slice(5,7)}`; };
+const pillPrazo = p => !p ? "" : `<span class="pill nodot" ${p.urgente?`style="color:var(--warn);border-color:var(--warn)"`:""} title="O follow-up só vale até 14 dias depois da primeira mensagem. Faltam ${p.uteis} dia${p.uteis===1?"":"s"} úte${p.uteis===1?"l":"is"}.">${p.urgente?"Perto do prazo: ":"Prazo: "}${fPrazo(p)}</span>`;
 VIEWS.aprovar = async () => {
   crumbs([["Prospecção","#/buscas"],["Aprovar envios"]]);
   clearInterval(AP.tick);
@@ -1255,6 +1259,7 @@ VIEWS.aprovar = async () => {
           <span class="pill nodot">${TIPO_RASC[r.tipo]||r.tipo}</span>
           <span class="pill nodot">${r.origem==="agente"?"Preparado pelo agente":"Gerado pelo modelo"}</span>
           ${r.motivo?`<span class="pill nodot">${esc(r.motivo)}</span>`:""}
+          ${pillPrazo(r.prazo)}
           ${r.lead.maps?`<a class="pill nodot" href="${esc(r.lead.maps)}" target="_blank" rel="noopener">Ver no Maps</a>`:""}
         </div>
         ${r.invalido?`<div class="note err" style="margin-bottom:12px">${ic("flag")}<span><b>Este rascunho não pode mais ser enviado.</b> ${esc(r.invalido)} Descarte o rascunho.</span></div>`:""}
@@ -1269,7 +1274,7 @@ VIEWS.aprovar = async () => {
         <div class="xs muted" id="apAviso" style="margin-top:10px">Ao aprovar, a mensagem sai pelo seu WhatsApp para ${esc(r.lead.nome)}. Descartar o rascunho não mexe no lead.</div>
       </div></div>
       <div class="card fade"><div class="card-h"><h3>Na fila (${rs.length})</h3></div><div class="card-b sm">
-        ${prox.length?prox.map(p=>`<div style="padding:8px 0;border-top:1px solid var(--line)"><b>${esc(p.lead.nome)}</b> <span class="xs muted">${p.tipo==="primeiro"?"":esc((TIPO_RASC[p.tipo]||"").toLowerCase())}</span>${p.invalido?` <span class="xs" style="color:var(--err)">inválido</span>`:""}<div class="xs muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.texto)}</div></div>`).join(""):`<span class="muted">Este é o último.</span>`}
+        ${prox.length?prox.map(p=>`<div style="padding:8px 0;border-top:1px solid var(--line)"><b>${esc(p.lead.nome)}</b> <span class="xs muted">${p.tipo==="primeiro"?"":esc((TIPO_RASC[p.tipo]||"").toLowerCase())}</span>${p.prazo?.urgente?` <span class="xs" style="color:var(--warn)">prazo ${fPrazo(p.prazo)}</span>`:""}${p.invalido?` <span class="xs" style="color:var(--err)">inválido</span>`:""}<div class="xs muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.texto)}</div></div>`).join(""):`<span class="muted">Este é o último.</span>`}
         ${rs.length>prox.length+1?`<div class="xs muted" style="margin-top:8px">e mais ${rs.length-prox.length-1}</div>`:""}
       </div></div>
     </div>`}`;

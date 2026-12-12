@@ -651,6 +651,44 @@ class Followup(ServidorHTTP):
         self.assertEqual([t["followup"] for t in c["templates"]], [False, True])
 
 
+class PrazoFollowup(Followup):
+    """O follow-up vale até 14 dias: quem está perto do fim vem primeiro e entra no resumo."""
+
+    def test_prazo_em_dias_uteis(self):
+        t = lambda dia, hora=10: time.mktime((2026, 12, dia, hora, 0, 0, 0, 0, -1))
+        p = srv.prazo_followup(t(1), t(12))          # 1ª mensagem ter 01/12, hoje sáb 12/12: vale até ter 15/12
+        self.assertEqual((p["vence_dia"], p["vence_em"], p["uteis"], p["urgente"]), ("2026-12-15", 3, 2, True))
+        p = srv.prazo_followup(t(8), t(12))          # vale até ter 22/12: 7 dias úteis (14 a 18, 21 e 22)
+        self.assertEqual((p["vence_dia"], p["uteis"], p["urgente"]), ("2026-12-22", 7, False))
+        self.assertEqual(srv.prazo_followup(t(1), t(16))["uteis"], 0)   # já venceu
+
+    def test_ordem_e_resumo(self):
+        self.msg("A", 4)
+        self.msg("B", 12)          # perto do prazo
+        self.msg("C", 16)          # perdeu o prazo nesta semana
+        srv.criar_rascunho("A", "Oi A, retomando", "followup")
+        _, f = self.req("GET", "/api/followup")
+        self.assertEqual([p["lead_id"] for p in f["prontos"]], ["B", "A"])
+        self.assertEqual(f["perdidos_semana"], 1)
+        self.assertTrue(f["prontos"][0]["urgente"])
+        srv.criar_rascunho("B", "Oi B, retomando", "followup")
+        _, rs = self.req("GET", "/api/rascunhos")
+        self.assertEqual([r["lead_id"] for r in rs], ["B", "A"])   # B foi criado depois, mas está perto do prazo
+        self.assertTrue(rs[0]["prazo"]["urgente"])
+        _, r = self.req("GET", "/api/resumo")
+        self.assertEqual((r["followups_vencendo"], r["followups_perdidos_semana"]), (1, 1))
+        self.assertTrue(any(x.startswith("Aprovar primeiro 1 follow-up") for x in r["afazer"]))
+        _, c = self.req("GET", "/api/candidatos?tipo=followup")
+        self.assertEqual(c, [])   # os dois já têm rascunho
+
+    def test_resumo_sem_rascunho(self):
+        self.msg("B", 12)
+        _, r = self.req("GET", "/api/resumo")
+        self.assertTrue(any("1 follow-up sem rascunho perde o prazo" in x for x in r["afazer"]))
+        _, c = self.req("GET", "/api/candidatos?tipo=followup")
+        self.assertIn("prazo até", c[0]["motivo"]); self.assertTrue(c[0]["urgente"])
+
+
 class Desempenho(ServidorHTTP):
     """Taxa de resposta: cada resposta conta só para o último envio antes dela."""
     DIA = 86400

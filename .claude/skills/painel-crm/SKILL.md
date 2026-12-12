@@ -58,7 +58,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/rascunhos` | Rascunhos pendentes (`?estado=todos` para todos). `invalido` traz o motivo se o lead mudou |
 | `PATCH /api/rascunhos/{id}` | `{"texto": "..."}` corrige um rascunho pendente |
 | `POST /api/rascunhos/{id}/descartar` | Descarta o rascunho (não mexe no lead) |
-| `GET /api/followup` | Quem já pode receber o follow-up e quantos ainda esperam os 3 dias |
+| `GET /api/followup` | Quem já pode receber o follow-up (com prazo), quantos ainda esperam os 3 dias e `perdidos_semana` (perderam os 14 dias sem follow-up) |
 | `GET /api/mensagens` | Envios pela Evolution com entrega, leitura, respostas e `optout` |
 | `GET /api/desempenho?dias=30` | Taxa de resposta por tipo, modelo, categoria e cidade |
 | `GET /api/envio` | Limite do dia, enviados hoje, restante, espera e `fora_horario` (texto se agora é noite ou fim de semana; `null` em dia útil das 9h às 18h) |
@@ -98,7 +98,7 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 ### 2. Montar a lista de hoje ("monte a lista de hoje", "prepare as mensagens")
 
 1. Confira o dia: `GET /api/envio` (se `fora_horario` vier preenchido, diga que primeiro contato e follow-up ficam para o próximo dia útil; o painel pede confirmação extra para enviar fora do horário, e responder conversas continua livre) (quantos ainda cabem hoje) e `GET /api/rascunhos` (o que já está esperando aprovação). Não prepare mais do que cabe no dia somado ao que já está pendente. Na primeira semana de um número novo, prefira 10 a 15 por dia.
-2. **Follow-up primeiro:** `GET /api/candidatos?tipo=followup`. São leads que receberam a primeira mensagem há 3 a 14 dias e não responderam; cada um recebe no máximo um follow-up.
+2. **Follow-up primeiro:** `GET /api/candidatos?tipo=followup`. São leads que receberam a primeira mensagem há 3 a 14 dias e não responderam; cada um recebe no máximo um follow-up. Cada candidato traz o prazo (`vence_dia`, `uteis` = dias úteis restantes, `urgente` quando faltam até 3). Os urgentes vêm antes de qualquer primeiro contato; os rascunhos de follow-up trazem `prazo` e os urgentes já aparecem no começo de Aprovar envios.
 3. **Primeiro contato:** `GET /api/candidatos?tipo=primeiro&n=...`. A ordem já é a de prioridade: sem site próprio, depois nota e avaliações.
 4. Escreva os textos (passo 3) e crie os rascunhos com `POST /api/rascunhos`, todos numa chamada só (`itens`), com `motivo` curto (por que esse lead).
 5. Se o usuário quiser só os modelos, sem texto sob medida, use `POST /api/rascunhos/gerar` (`tipo`, `n`).

@@ -1274,6 +1274,27 @@ def incerto_pendente(lid):
 # FOLLOWUP_DIAS dias e não respondeu. Depois de MSG_JANELA o painel para de acompanhar as
 # respostas, então o lead não entra mais (não dá para saber se ele respondeu).
 FOLLOWUP_DIAS = 3
+FOLLOWUP_ALERTA = 3   # dias úteis: abaixo disso o follow-up vai para a frente da fila e entra no resumo
+
+
+def prazo_followup(enviado_em, agora=None):
+    """Até quando o follow-up ainda vale (MSG_JANELA depois da primeira mensagem).
+    `uteis`: dias úteis (seg a sex) de hoje até o último dia, contando os dois; 0 = já venceu."""
+    agora = agora or time.time()
+    fim = enviado_em + MSG_JANELA
+    dia, ultimo = datetime.date.fromtimestamp(agora), datetime.date.fromtimestamp(fim)
+    if fim <= agora:
+        return {"vence_dia": ultimo.isoformat(), "vence_em": 0, "uteis": 0, "urgente": True}
+    uteis = sum(1 for i in range((ultimo - dia).days + 1) if (dia + datetime.timedelta(days=i)).weekday() < 5)
+    return {"vence_dia": ultimo.isoformat(), "vence_em": (ultimo - dia).days, "uteis": uteis,
+            "urgente": uteis <= FOLLOWUP_ALERTA}
+
+
+def prazo_do_lead(lid, agora=None):
+    """Prazo do follow-up a partir do último envio para o lead; None se ele não recebeu nada pela fila."""
+    with lock:
+        t = max((m["enviado_em"] for m in mensagens.values() if m["lead_id"] == lid), default=None)
+    return prazo_followup(t, agora) if t else None
 
 
 def followup_bloqueio(l, agora=None):
@@ -1307,24 +1328,27 @@ def followup_bloqueio(l, agora=None):
 
 
 def lista_followup(agora=None):
-    """Leads prontos para o follow-up (mais antigos primeiro) e quantos ainda estão esperando."""
+    """Leads prontos para o follow-up (mais antigos primeiro, com o prazo), quantos ainda estão
+    esperando os FOLLOWUP_DIAS e quantos perderam o prazo nos últimos 7 dias sem receber o follow-up."""
     agora = agora or time.time()
     with lock:
         ultimo = {}
         for m in mensagens.values():
             if m["enviado_em"] > ultimo.get(m["lead_id"], {"enviado_em": 0})["enviado_em"]:
                 ultimo[m["lead_id"]] = m
-        prontos, aguardando = [], 0
+        prontos, aguardando, perdidos = [], 0, 0
         for lid, m in ultimo.items():
             l = leads.get(lid)
             motivo = followup_bloqueio(l, agora)
             if motivo is None:
                 prontos.append({"lead_id": lid, "enviado_em": m["enviado_em"], "texto": m.get("texto", ""),
-                                "dias": int((agora - m["enviado_em"]) // 86400)})
+                                "dias": int((agora - m["enviado_em"]) // 86400)} | prazo_followup(m["enviado_em"], agora))
             elif motivo.startswith("Ainda não passaram"):
                 aguardando += 1
+            elif motivo.startswith("A primeira mensagem tem mais de 14") and agora - m["enviado_em"] <= MSG_JANELA + 7 * 86400:
+                perdidos += 1
     prontos.sort(key=lambda x: x["enviado_em"])
-    return {"dias": FOLLOWUP_DIAS, "prontos": prontos, "aguardando": aguardando}
+    return {"dias": FOLLOWUP_DIAS, "prontos": prontos, "aguardando": aguardando, "perdidos_semana": perdidos}
 
 
 def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
@@ -1582,17 +1606,26 @@ def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="
         return rascunhos[rid], None
 
 
+def _dm(dia):
+    """AAAA-MM-DD → "sex 18/12"."""
+    d = datetime.date.fromisoformat(dia)
+    return f"{DIAS_SEMANA[d.weekday()]} {d.day:02d}/{d.month:02d}"
+
+
 def rascunho_publico(r):
     l = leads.get(r["lead_id"]) or {}
     ok = pode_rascunho(l, r["tipo"]) if r["estado"] == "pendente" else None
+    prazo = prazo_do_lead(r["lead_id"]) if r["tipo"] == "followup" and r["estado"] == "pendente" else None
     return r | {"lead": {k: l.get(k) for k in ("nome", "categoria", "bairro", "cidade", "uf", "site", "nota", "avaliacoes", "status", "maps")},
-                "invalido": ok}
+                "invalido": ok, "prazo": prazo}
 
 
 def lista_rascunhos(estado="pendente"):
+    """Em ordem de criação, mas follow-up perto de perder o prazo vem primeiro (o mais curto antes)."""
     with lock:
-        rs = [r for r in rascunhos.values() if estado == "todos" or r["estado"] == estado]
-        return [rascunho_publico(r) for r in sorted(rs, key=lambda r: r["criado_em"])]
+        rs = [rascunho_publico(r) for r in rascunhos.values() if estado == "todos" or r["estado"] == estado]
+    urg = lambda r: (0, r["prazo"]["vence_em"]) if r["prazo"] and r["prazo"]["urgente"] and not r["invalido"] else (1, 0)
+    return sorted(rs, key=lambda r: (urg(r), r["criado_em"]))
 
 
 def candidatos(tipo="primeiro", n=20, cidade="", sem_site=False):
@@ -1617,7 +1650,9 @@ def candidatos(tipo="primeiro", n=20, cidade="", sem_site=False):
         if tipo == "followup":
             c["primeira_mensagem"] = fu[l["id"]]["texto"]
             c["dias"] = fu[l["id"]]["dias"]
-            c["motivo"] = f"Sem resposta há {fu[l['id']]['dias']} dias"
+            p = fu[l["id"]]
+            c.update(vence_dia=p["vence_dia"], vence_em=p["vence_em"], uteis=p["uteis"], urgente=p["urgente"])
+            c["motivo"] = f"Sem resposta há {p['dias']} dias, prazo até {_dm(p['vence_dia'])}"
         out.append(c)
     return out
 
@@ -2065,6 +2100,19 @@ def resumo_dia(agora=None):
     if vencendo:
         afazer.append("Vence nos próximos 3 dias: " + ", ".join(c["lead"]["nome"] for c in vencendo[:3])
                       + ("…" if len(vencendo) > 3 else "") + " (Clientes).")
+    with lock:
+        rasc_fu = [r for r in rascunhos.values() if r["estado"] == "pendente" and r["tipo"] == "followup"]
+    com_rasc = {r["lead_id"] for r in rasc_fu}
+    urg_rasc = [r for r in rasc_fu if (prazo_do_lead(r["lead_id"], agora) or {}).get("urgente")]
+    urg_sem = [p for p in fu["prontos"] if p["urgente"] and p["lead_id"] not in com_rasc]
+    if urg_rasc:
+        afazer.append(f"Aprovar primeiro {len(urg_rasc)} follow-up{'s' if len(urg_rasc) > 1 else ''} perto de perder o prazo "
+                      f"(até {FOLLOWUP_ALERTA} dias úteis). Eles já estão no começo de Aprovar envios.")
+    if urg_sem:
+        mais_curto = min(urg_sem, key=lambda p: p["vence_em"])
+        afazer.append(f"{len(urg_sem)} follow-up{'s' if len(urg_sem) > 1 else ''} sem rascunho perde{'m' if len(urg_sem) > 1 else ''} o prazo "
+                      f"em até {FOLLOWUP_ALERTA} dias úteis (o primeiro em {_dm(mais_curto['vence_dia'])}). "
+                      "Gere os de follow-up antes dos de primeiro contato (Aprovar envios → Gerar rascunhos → Follow-up).")
     quentes = [x for x in tratar if x["classe"] in ("reuniao", "interesse", "duvida")]
     if quentes:
         afazer.append(f"Responder {len(quentes)} lead{'s' if len(quentes) > 1 else ''} com interesse ou pergunta: "
@@ -2080,7 +2128,8 @@ def resumo_dia(agora=None):
     return {"dia": dia, "enviados_hoje": env["enviados_hoje"], "limite": env["limite"], "restante": env["restante"],
             "respostas_hoje": respostas_hoje, "para_tratar": len(tratar), "pediram_parar": len(parar),
             "incertos": incertos, "rascunhos_pendentes": pend, "followups_prontos": len(fu["prontos"]),
-            "followups_aguardando": fu["aguardando"], "leads_disponiveis": n_cand, "buscas_hoje": len(b_hoje),
+            "followups_aguardando": fu["aguardando"], "followups_vencendo": len(urg_rasc) + len(urg_sem),
+            "followups_perdidos_semana": fu["perdidos_semana"], "leads_disponiveis": n_cand, "buscas_hoje": len(b_hoje),
             "novos_leads_hoje": novos_hoje, "buscas_ativas": ativas, "reunioes": reunioes[:10],
             "a_receber": cli["totais"]["a_receber"], "atrasado": cli["totais"]["atrasado"], "afazer": afazer}
 
