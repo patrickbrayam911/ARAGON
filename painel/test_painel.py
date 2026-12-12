@@ -689,6 +689,53 @@ class PrazoFollowup(Followup):
         self.assertIn("prazo até", c[0]["motivo"]); self.assertTrue(c[0]["urgente"])
 
 
+class Pontuacao(ServidorHTTP):
+    """Pontuação 0 a 100 com motivos; o nicho entra pela resposta real, suavizada."""
+
+    def test_partes(self):
+        l = lead("A") | {"site": "", "nota": 4.8, "avaliacoes": 250}
+        pts, por = srv.pontuacao(l, {"geral": 0, "termos": {}})
+        self.assertEqual(pts, 10 + 40 + 20 + 10 + 10)
+        self.assertIn("Sem site próprio (+40)", por)
+        l2 = lead("B", whatsapp="") | {"site": "https://instagram.com/b", "nota": 3.9, "avaliacoes": 4}
+        self.assertEqual(srv.pontuacao(l2, {"geral": 0, "termos": {}})[0], 10 + 40 + 3 + 0)   # Instagram não é site
+        l3 = lead("C") | {"site": "https://c.com.br", "fechado": True}
+        self.assertEqual(srv.pontuacao(l3)[0], 0)
+
+    def test_nicho_junta_buscas_e_suaviza(self):
+        t0 = time.time() - 5 * 86400
+        for i in range(20):   # 10 de advocacia (8 respondem) e 10 de barbearia (nenhuma responde)
+            lid, adv = f"N{i}", i < 10
+            srv.leads[lid] = lead(lid, "contatado") | {"nicho": "escritórios de advocacia" if adv and i % 2 else
+                                                       "advogado, escritório de advocacia" if adv else "barbearias"}
+            srv.mensagens[f"M{i}"] = {"id": f"M{i}", "lead_id": lid, "texto": "Oi", "enviado_em": t0, "status": "READ",
+                                     "chat_jid": None, "respostas": [{"id": f"R{i}", "t": t0 + 3600, "texto": "Quanto custa?"}]
+                                     if adv and i < 8 else []}
+        taxas = srv.taxas_nicho()
+        self.assertAlmostEqual(taxas["geral"], 0.4)
+        novo_adv = lead("X") | {"site": "", "nicho": "escritório de advocacia"}
+        novo_bar = lead("Y") | {"site": "", "nicho": "barbearia"}
+        pa, ma = srv.pontuacao(novo_adv, taxas)
+        pb, mb = srv.pontuacao(novo_bar, taxas)
+        self.assertTrue(any("8 de 10" in m for m in ma))   # as duas buscas de advocacia somam
+        self.assertGreater(pa, 70); self.assertLess(pb, 70)
+        srv.NICHO_MIN, antes = 50, srv.NICHO_MIN
+        try:
+            self.assertEqual(srv.pontuacao(novo_adv, taxas)[0], 70)   # poucos dados: nicho não entra
+        finally:
+            srv.NICHO_MIN = antes
+
+    def test_api(self):
+        srv.leads["A"].update(site="", nota=5, avaliacoes=30)
+        _, ls = self.req("GET", "/api/leads")
+        a = next(l for l in ls if l["id"] == "A")
+        self.assertEqual((a["score"], a["sem_site"]), (83, True))
+        _, um = self.req("GET", "/api/leads/A")
+        self.assertEqual(um["score"], 83); self.assertTrue(um["score_motivos"])
+        _, c = self.req("GET", "/api/candidatos?tipo=primeiro&n=2")
+        self.assertEqual(c[0]["id"], "A")
+
+
 class Desempenho(ServidorHTTP):
     """Taxa de resposta: cada resposta conta só para o último envio antes dela."""
     DIA = 86400

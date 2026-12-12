@@ -715,9 +715,11 @@ def resumo_busca(b):
                posicao_fila=(fila.index(b["id"]) + 1) if b["id"] in fila else 0)
     return out
 
-def lead_publico(l):
+def lead_publico(l, taxas=None):
+    pts, por = pontuacao(l, taxas)
     return ({k: v for k, v in l.items() if k != "historico"}
-            | {"n_hist": len(l.get("historico", [])), "bloqueado": lead_bloqueado(l)})
+            | {"n_hist": len(l.get("historico", [])), "bloqueado": lead_bloqueado(l),
+               "score": pts, "score_motivos": por, "sem_site": not site_proprio(l.get("site"))})
 
 def painel_inicio():
     with lock:
@@ -1538,9 +1540,85 @@ TIPOS_GERAR = ("primeiro", "followup")               # candidatos e geração po
 STATUS_CONVERSA = ("novo", "contatado", "respondeu", "reuniao", "fechado")   # quem pode receber uma resposta (cliente incluso)
 
 
-def score_lead(l):
-    """Sem site próprio primeiro (perfil de rede social conta como sem site), depois nota e avaliações."""
-    return (0 if site_proprio(l.get("site")) else 1000) + (l.get("nota") or 0) * 40 + min(l.get("avaliacoes") or 0, 300) / 3
+# ── Pontuação do lead (0 a 100) ─────────────────────────────────────────────────
+# Quanto vale abordar o lead agora. Cada parte tem um motivo em texto, para a tela mostrar o porquê.
+# O nicho entra pela taxa de resposta real (aba Desempenho), suavizada pela média geral: com poucos
+# envios no nicho, quase não mexe na nota.
+NICHO_PESO = 10        # envios "fictícios" na média geral que suavizam a taxa do nicho
+NICHO_MIN = 8          # contatos mínimos no nicho para a taxa entrar na pontuação
+
+
+def _termos_nicho(l):
+    """Termos da busca que trouxe o lead, sem acento e no singular: "escritórios de advocacia" e
+    "advogado, escritório de advocacia" dividem o termo "escritorio de advocacia"."""
+    sing = lambda t: " ".join(w[:-1] if len(w) > 3 and w.endswith("s") else w for w in t.split())
+    return {sing(norm(x).strip()) for x in (l.get("nicho") or l.get("categoria") or "").split(",") if x.strip()}
+
+
+def taxas_nicho():
+    """{"geral": taxa, "termos": {termo: {lead_id: respondeu}}}. Conta por lead: respondeu (sem
+    resposta automática) a qualquer mensagem de prospecção. Conversas de cliente ficam fora."""
+    with lock:
+        enviados = {m["lead_id"] for m in mensagens.values() if not m.get("resposta")
+                    and not (m.get("incerto") and not m.get("resolvido"))}
+        termos, resp = {}, {}
+        for lid in enviados:
+            l = leads.get(lid)
+            if not l:
+                continue
+            resp[lid] = any(not r["auto"] for r in respostas_lead(lid))
+            for t in _termos_nicho(l):
+                termos.setdefault(t, {})[lid] = resp[lid]
+    return {"geral": sum(resp.values()) / len(resp) if resp else 0, "termos": termos}
+
+
+def nicho_do_lead(l, taxas):
+    """Contatos e respostas de quem veio de buscas com algum termo em comum com este lead."""
+    junto = {}
+    for t in _termos_nicho(l):
+        junto.update(taxas["termos"].get(t, {}))
+    if not junto:
+        return None
+    c, r = len(junto), sum(junto.values())
+    return {"contatos": c, "respostas": r, "taxa": (r + NICHO_PESO * taxas["geral"]) / (c + NICHO_PESO)}
+
+
+def pontuacao(l, taxas=None):
+    """(0 a 100, [motivos]). Sem site próprio 40, WhatsApp 20, nota até 10, avaliações até 10,
+    base 10 e nicho de -10 a +10 conforme a resposta real. Negócio fechado ou número bloqueado: 0."""
+    if l.get("fechado"):
+        return 0, ["Negócio fechado no Google"]
+    if lead_bloqueado(l):
+        return 0, ["Pediu para não receber mensagens"]
+    pts, por = 10, []
+    if not site_proprio(l.get("site")):
+        pts += 40; por.append("Sem site próprio (+40)")
+    else:
+        por.append("Já tem site")
+    if l.get("whatsapp"):
+        pts += 20; por.append("Tem WhatsApp (+20)")
+    else:
+        por.append("Sem WhatsApp")
+    nota = l.get("nota") or 0
+    pn = 10 if nota >= 4.5 else 7 if nota >= 4 else 3 if nota >= 3.5 else 0
+    if pn:
+        pts += pn; por.append(f"Nota {str(nota).replace('.', ',')} (+{pn})")
+    av = round(min(l.get("avaliacoes") or 0, 100) / 10)
+    if av:
+        pts += av; por.append(f"{l.get('avaliacoes')} avaliações (+{av})")
+    taxas = taxas if taxas is not None else taxas_nicho()
+    n = nicho_do_lead(l, taxas)
+    if n and n["contatos"] >= NICHO_MIN and taxas["geral"]:
+        b = max(-10, min(10, round((n["taxa"] / taxas["geral"] - 1) * 20)))
+        if b:
+            pts += b
+            por.append(f"Nicho responde {'mais' if b > 0 else 'menos'} que a média: "
+                       f"{n['respostas']} de {n['contatos']} ({'+' if b > 0 else ''}{b})")
+    return max(0, min(100, pts)), por
+
+
+def score_lead(l, taxas=None):
+    return pontuacao(l, taxas)[0]
 
 
 def motivo_lead(l):
@@ -1638,7 +1716,8 @@ def candidatos(tipo="primeiro", n=20, cidade="", sem_site=False):
     else:
         with lock:
             ls = [l for l in leads.values() if pode_rascunho(l, "primeiro") is None]
-        ls.sort(key=lambda l: -score_lead(l))
+        taxas = taxas_nicho()
+        ls.sort(key=lambda l: -score_lead(l, taxas))
     with lock:
         ls = [l for l in ls if not _pendente(l["id"])
               and (not cidade or norm(l.get("cidade") or "") == norm(cidade))
@@ -2468,8 +2547,9 @@ class H(BaseHTTPRequestHandler):
                 b = buscas[m.group(1)]
                 return self._envia(200, resumo_busca(b) | {"lead_ids": b.get("lead_ids", [])})
         if path == "/api/leads":
+            taxas = taxas_nicho()
             with lock:
-                return self._envia(200, [lead_publico(l) for l in leads.values()])
+                return self._envia(200, [lead_publico(l, taxas) for l in leads.values()])
         if path == "/api/clientes":
             return self._envia(200, lista_clientes())
         if path == "/api/conversas/sem-numero":
@@ -2496,7 +2576,10 @@ class H(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/leads/([\w-]+)", path)
         if m and m.group(1) in leads:
             with lock:
-                return self._envia(200, leads[m.group(1)] | {"bloqueado": lead_bloqueado(leads[m.group(1)])})
+                l = leads[m.group(1)]
+                pts, por = pontuacao(l)
+                return self._envia(200, l | {"bloqueado": lead_bloqueado(l), "score": pts, "score_motivos": por,
+                                             "sem_site": not site_proprio(l.get("site"))})
         if path == "/api/bloqueados":
             with lock:
                 return self._envia(200, sorted(bloqueados.values(), key=lambda b: -b["t"]))
