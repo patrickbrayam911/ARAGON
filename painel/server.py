@@ -939,8 +939,10 @@ STATUS_NUM = {0: "ERROR", 1: "PENDING", 2: "SERVER_ACK", 3: "DELIVERY_ACK", 4: "
 STATUS_RANK = {"ERROR": -1, "PENDING": 0, "SERVER_ACK": 1, "DELIVERY_ACK": 2, "READ": 3, "PLAYED": 3}
 STATUS_MSG = {"ERROR": "erro", "PENDING": "enviando", "SERVER_ACK": "enviada",
               "DELIVERY_ACK": "entregue", "READ": "lida", "PLAYED": "lida"}
-OPTOUT_RE = re.compile(r"\b(pare|parar|para de|sair|remov\w*|descadastr\w*|nao (quero|tenho interesse|me (mande|envie|chame|procure))"
-                       r"|sem interesse|nao,? obrigad\w*|stop|bloque\w*)\b")
+# Pedido para parar: bloqueia o número. Recusa educada ("não tenho interesse", "não, obrigado")
+# não entra aqui: vira a classe "recusa" e o lead é descartado, sem bloquear (ver CLASSES).
+OPTOUT_RE = re.compile(r"\b(pare|parar|para de|sair|remov\w*|descadastr\w*|nao (quero|me (mande|envie|chame|procure|incomode))"
+                       r"|stop|bloque\w*)\b")
 msgs_acordar = threading.Event()
 
 
@@ -2193,7 +2195,7 @@ def enviar_rascunho(rid, texto=None, fora_horario_ok=False):
 CLASSES = [   # (classe, rótulo, regex) na ordem de prioridade
     # Recusa educada ("no momento não temos interesse"): descarta sem bloquear. Vem antes de tudo,
     # porque costuma vir junto de uma saudação com "?" ou de um "agradeço".
-    ("recusa", "Sem interesse", re.compile(r"\b(nao (temos|ha|tem) (interesse|necessidade)|nao (tenho|temos) necessidade|"
+    ("recusa", "Sem interesse", re.compile(r"\b(nao (tenho|temos|ha|tem) (interesse|necessidade)|sem interesse|nao,? obrigad\w*|nao (tenho|temos) necessidade|"
                                            r"nao (estou|estamos|to|tou) (precisando|interessad\w*|procurando)|"
                                            r"nao (preciso|precisamos|necessito|necessitamos)|nao (e|eh) o momento|"
                                            r"no momento nao (temos|tenho|estou|estamos|preciso|precisamos|ha)|"
@@ -2210,7 +2212,7 @@ CLASSES = [   # (classe, rótulo, regex) na ordem de prioridade
     ("duvida", "Pergunta", re.compile(r"\?|\b(quem (e|fala)|do que se trata|que empresa|como (achou|conseguiu))\b")),
 ]
 SUGESTAO = {
-    "parar": ("bloquear", "Pediu para parar ou disse que não tem interesse: descarte e bloqueie o número hoje."),
+    "parar": ("bloquear", "Pediu para parar de receber mensagens: bloqueie o número hoje (ele vai para Descartado)."),
     "reuniao": ("reuniao", "Quer conversar: combine dia e hora e mude para Reunião."),
     "recusa": ("descartado", "Recusou com educação: descarte (sem bloquear). Se quiser, agradeça numa linha."),
     "ja_tem": ("descartado", "Já tem site ou fornecedor: agradeça e descarte (sem bloquear)."),

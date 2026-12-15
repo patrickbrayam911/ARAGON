@@ -84,7 +84,7 @@ class Mensagens(Base):
         # o envio fica com o JID do telefone (sem nono dígito); a resposta chega com @lid
         self.enviado = rec("MSG1", True, "554891112222@s.whatsapp.net", self.t0, "Oi!", upd=("SERVER_ACK", "DELIVERY_ACK"))
         self.recentes = [
-            rec("R1", False, "222222222222222@lid", self.t0 + 60, "Não tenho interesse, obrigado", alt="554891112222@s.whatsapp.net"),
+            rec("R1", False, "222222222222222@lid", self.t0 + 60, "Por favor, pare de me mandar mensagem", alt="554891112222@s.whatsapp.net"),
             rec("OUTRO", False, "333333333333333@lid", self.t0 + 50, "conversa pessoal", alt="554899990000@s.whatsapp.net"),
             rec("VELHA", False, "222222222222222@lid", self.t0 - 86400, "antiga", alt="554891112222@s.whatsapp.net"),
             self.enviado,
@@ -183,7 +183,8 @@ class Mensagens(Base):
         self.assertTrue(srv.mesmo_tel("5548991112222", "554891112222@s.whatsapp.net"))
         self.assertFalse(srv.mesmo_tel("5548991112222", "5511991112222"))
         self.assertFalse(srv.mesmo_tel("123@lid", "123@lid"))
-        for txt, esperado in [("pare de me mandar mensagem", True), ("Não, obrigado", True), ("me remove da lista", True),
+        for txt, esperado in [("pare de me mandar mensagem", True), ("Não, obrigado", False), ("me remove da lista", True),
+                              ("Não tenho interesse", False), ("não quero", True), ("não me incomode mais", True),
                               ("Quero saber o preço", False), ("Para quando seria?", False), ("ok, pode mandar", False)]:
             self.assertEqual(srv.eh_optout(txt), esperado, txt)
 
@@ -1066,7 +1067,7 @@ class Agendas(ServidorHTTP):
 class RespostasEResumo(ServidorHTTP):
     def test_classificar(self):
         casos = {
-            "Para de me mandar mensagem": "parar", "Não tenho interesse, obrigado": "parar", "Me remove da lista": "parar",
+            "Para de me mandar mensagem": "parar", "Não tenho interesse, obrigado": "recusa", "Não, obrigado": "recusa", "Sem interesse": "recusa", "Me remove da lista": "parar",
             "Pode me ligar amanhã de manhã?": "reuniao", "Vamos marcar uma reunião": "reuniao",
             "Podemos conversar amanhã?": "reuniao",
             "Se quiser mandar algo aqui, amanhã mostro pro dono": "interesse",

@@ -126,7 +126,7 @@ A fila grava qual modelo foi usado em cada envio. Envios antigos, sem esse regis
 Mostra os envios feitos pela fila e o que aconteceu depois: enviada, entregue, lida, respondida ou erro, além das respostas do lead. "Lida" só aparece se o cliente deixa a confirmação de leitura ligada no WhatsApp; quando ele responde, o envio aparece como **respondida** e conta como lido. O painel consulta a Evolution a cada 30 s nas primeiras 24 h após o envio e a cada 5 min até completar 14 dias.
 
 - Quando o lead responde, a resposta entra no histórico e o status passa de **Contatado** para **Respondeu**.
-- Se a resposta parece um pedido para parar ("pare", "não tenho interesse", "me remove"…), o painel mostra um aviso e o botão **Descartar e bloquear**, que pede dois cliques.
+- Se a resposta parece um pedido para parar ("pare", "não quero", "me remove", "não me mande"…), o painel mostra um aviso e o botão **Descartar e bloquear**, que pede dois cliques. Recusa educada ("não tenho interesse", "não, obrigado", "no momento não precisamos") não bloqueia: aparece como **Sem interesse**, com **Descartar**. Lead descartado já não recebe follow-up nem primeiro contato, nem por outro cadastro com o mesmo número.
 
 ### Números bloqueados
 
