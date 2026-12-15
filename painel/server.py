@@ -1412,6 +1412,10 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
             elegivel = True
         if resposta and not followup:   # continuar uma conversa: não exige status Novo
             elegivel = bool(l and l.get("status") in STATUS_CONVERSA and not l.get("fechado"))
+        elif l:
+            outro = numero_em_uso(l, followup)
+            if outro:
+                return (409, {"erro": msg_numero_em_uso(outro)})
         if not elegivel or not (10 <= len(telefone) <= 15) or not texto or len(texto) > 2000:
             return (400, {"erro": "Lead não elegível, telefone ou mensagem inválidos."})
         if whatsapp_envios_ativos:   # um envio por vez no painel inteiro
@@ -1668,12 +1672,46 @@ def motivo_lead(l):
     return " · ".join(partes)
 
 
+def numero_em_uso(l, followup=False):
+    """Outro lead com o mesmo WhatsApp que já foi abordado (saiu de Novo, recebeu mensagem pela fila
+    ou tem rascunho de prospecção esperando). A mesma empresa costuma aparecer duas vezes no Google
+    (filial, cadastro repetido): sem esta trava, ela recebe a mesma abordagem duas vezes.
+    No follow-up, só barra se o outro lead já recebeu follow-up ou tem rascunho esperando: o
+    número continua merecendo um follow-up só.
+    Devolve o nome desse outro lead, ou "" se o número está livre."""
+    k = chave_tel(l.get("whatsapp"))
+    if not k:
+        return ""
+    with lock:
+        outros = {o["id"]: o for o in leads.values() if o["id"] != l["id"] and chave_tel(o.get("whatsapp")) == k}
+        if not outros:
+            return ""
+        for o in outros.values():
+            if not followup and o.get("status") != "novo":
+                return o["nome"]
+        for m in mensagens.values():
+            if m["lead_id"] in outros and (not followup or m.get("followup")):
+                return outros[m["lead_id"]]["nome"]
+        for r in rascunhos.values():
+            if r["estado"] == "pendente" and r["tipo"] != "resposta" and r["lead_id"] in outros:
+                return outros[r["lead_id"]]["nome"]
+    return ""
+
+
+def msg_numero_em_uso(nome):
+    return f"Este WhatsApp é o mesmo do lead “{nome}”, que já foi abordado. Siga a conversa por lá."
+
+
 def pode_rascunho(l, tipo):
     """None se o lead pode receber um rascunho desse tipo agora; senão, o motivo."""
     if not l:
         return "Lead não encontrado."
     if lead_bloqueado(l):
         return MSG_BLOQUEADO
+    if tipo != "resposta":
+        outro = numero_em_uso(l, tipo == "followup")
+        if outro:
+            return msg_numero_em_uso(outro)
     if tipo == "followup":
         return followup_bloqueio(l)
     if tipo == "resposta":

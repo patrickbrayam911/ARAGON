@@ -63,7 +63,10 @@ def rec(id_, from_me, jid, ts, txt, alt=None, upd=()):
             "message": {"conversation": txt}, "MessageUpdate": [{"status": s} for s in upd]}
 
 
-def lead(lid, status="novo", whatsapp="5548991112222", historico=None):
+def lead(lid, status="novo", whatsapp=None, historico=None):
+    """Cada lead com um número fictício próprio (A = 5548991112222, como antes; os outros variam)."""
+    if whatsapp is None:
+        whatsapp = "5548991112222" if lid == "A" else f"55489911{sum(map(ord, lid)) % 100000:05d}"
     return {"id": lid, "nome": f"Lead {lid}", "status": status, "whatsapp": whatsapp,
             "historico": historico or [], "obs": "", "buscas": []}
 
@@ -269,6 +272,17 @@ class LimiteDiario(ServidorHTTP):
         self.passa_tempo(20)
         c, r = self.envia("C")
         self.assertEqual(c, 429); self.assertIn("Limite de 2", r["erro"])
+
+    def test_numero_repetido_nao_recebe_duas_vezes(self):
+        srv.leads["B"]["whatsapp"] = srv.leads["A"]["whatsapp"]          # mesma empresa, dois cadastros
+        self.assertEqual(self.envia("A")[0], 200)
+        self.passa_tempo(60)
+        c, r = self.envia("B")
+        self.assertEqual(c, 409); self.assertIn("mesmo do lead", r["erro"])
+        _, erro = srv.criar_rascunho("B", "Oi de novo", "primeiro")
+        self.assertIn("mesmo do lead", erro)
+        self.assertNotIn("B", [x["id"] for x in srv.candidatos("primeiro", 50)])
+        self.assertIsNone(srv.criar_rascunho("B", "Respondendo", "resposta")[1])   # conversa segue livre
 
     def test_resposta_fora_do_limite(self):
         self.req("PUT", "/api/envio", {"limite": 1, "intervalo": 60})
@@ -836,6 +850,7 @@ class Rascunhos(ServidorHTTP):
         srv.leads["B"]["status"] = "contatado"
         for i in "ABDE":
             srv.leads[i]["whatsapp"] = f"55489911100{ord(i)}"
+        srv.leads["C"]["whatsapp"] = "5548991112222"
         srv.bloquear("5548991112222", "Pediu para parar", srv.leads["C"])   # só C tem esse número
         _, r = self.cria({"lead_id": "A", "texto": "Oi A"}, {"lead_id": "A", "texto": "Oi de novo"},
                          {"lead_id": "B", "texto": "Oi B"}, {"lead_id": "C", "texto": "Oi C"},
