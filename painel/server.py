@@ -1548,6 +1548,8 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
             salvar_mensagens()
             registrar(l, "whatsapp", "Follow-up enviado pela Evolution API" if followup else
                       "Resposta enviada pela Evolution API" if resposta else "Enviado pela Evolution API")
+            if resposta and l.get("retorno") and l["retorno"] <= _hoje():   # o retorno combinado foi feito
+                l.pop("retorno"); l.pop("retorno_nota", None)
             if l["status"] == "novo" and config.get("auto_contatado", True):
                 l["status"] = "contatado"
                 registrar(l, "status", "Status: Contatado")
@@ -2338,6 +2340,35 @@ def lembrete_pagamento(pid):
 
 
 # ── Resumo do dia ───────────────────────────────────────────────────────────────
+# ── Retorno combinado ("durante a semana eu vejo", "me chama na segunda") ───────
+# Data em que o usuário quer retomar a conversa. Aparece no Início e no resumo quando chega o dia;
+# sai sozinho quando uma resposta é enviada a esse lead pelo painel no dia ou depois.
+def marcar_retorno(l, data, nota=""):
+    """Marca ("AAAA-MM-DD" ou "DD/MM/AAAA") ou limpa ("") o retorno do lead. Devolve erro ou None."""
+    if not str(data or "").strip():
+        if l.pop("retorno", None):
+            l.pop("retorno_nota", None)
+            registrar(l, "nota", "Retorno desmarcado")
+        return None
+    dia, erro = _data(data, "retorno")
+    if erro:
+        return erro
+    nota = str(nota or "").strip()[:200]
+    l["retorno"], l["retorno_nota"] = dia, nota
+    registrar(l, "nota", f"Retomar a conversa em {_dm(dia)}" + (f": {nota}" if nota else ""))
+    return None
+
+
+def retornos_do_dia(agora=None):
+    """Leads com retorno marcado para hoje ou antes (os atrasados primeiro)."""
+    hoje = datetime.date.fromtimestamp(agora or time.time()).isoformat()
+    with lock:
+        rs = [{"lead_id": l["id"], "nome": l["nome"], "retorno": l["retorno"], "nota": l.get("retorno_nota", ""),
+               "status": l["status"]}
+              for l in leads.values() if l.get("retorno") and l["retorno"] <= hoje and l["status"] != "descartado"]
+    return sorted(rs, key=lambda x: x["retorno"])
+
+
 def resumo_dia(agora=None):
     """Números de hoje e a lista do que fazer, para a tela Início e para o agente."""
     agora = agora or time.time()
@@ -2363,6 +2394,11 @@ def resumo_dia(agora=None):
     parar = [x for x in tratar if x["classe"] == "parar"]
     if parar:
         afazer.append(f"Bloquear {len(parar)} {'número que pediu' if len(parar) == 1 else 'números que pediram'} para parar (aba Mensagens).")
+    retornos = retornos_do_dia(agora)
+    if retornos:
+        afazer.append(f"Retomar {len(retornos)} conversa{'s' if len(retornos) > 1 else ''} combinada{'s' if len(retornos) > 1 else ''} para hoje: "
+                      + ", ".join(x["nome"] + (f" ({x['nota']})" if x["nota"] else "") for x in retornos[:3])
+                      + ("…" if len(retornos) > 3 else "") + ".")
     if incertos:
         afazer.append(f"Conferir {incertos} envio{'s' if incertos > 1 else ''} incerto{'s' if incertos > 1 else ''} no WhatsApp (aba Mensagens).")
     if cobrar:
@@ -2403,7 +2439,8 @@ def resumo_dia(agora=None):
             "followups_aguardando": fu["aguardando"], "followups_vencendo": len(urg_rasc) + len(urg_sem),
             "followups_perdidos_semana": fu["perdidos_semana"], "leads_disponiveis": n_cand, "buscas_hoje": len(b_hoje),
             "novos_leads_hoje": novos_hoje, "buscas_ativas": ativas, "reunioes": reunioes[:10],
-            "a_receber": cli["totais"]["a_receber"], "atrasado": cli["totais"]["atrasado"], "afazer": afazer}
+            "a_receber": cli["totais"]["a_receber"], "atrasado": cli["totais"]["atrasado"],
+            "retornos": retornos[:10], "afazer": afazer}
 
 
 # ── Desempenho: taxa de resposta por tipo, modelo, categoria e cidade ────────────
@@ -3032,6 +3069,10 @@ class H(BaseHTTPRequestHandler):
             if "obs" in d:
                 l["obs"] = str(d["obs"])[:2000]
                 l["atualizado_em"] = time.time()
+            if "retorno" in d:
+                erro = marcar_retorno(l, d.get("retorno"), d.get("retorno_nota"))
+                if erro:
+                    return self._envia(400, {"erro": erro})
         salvar_leads()
         self._envia(200, l)
 

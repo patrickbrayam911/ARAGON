@@ -42,7 +42,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/conversas/sem-numero` | Conversas em que o WhatsApp não informou o telefone e que não estão ligadas a nenhum lead, com `jid` e `previa` |
 | `POST /api/leads/{id}/conversa` | `{"chat_lid": "...@lid"}` liga essa conversa ao lead (`""` desliga). Só com confirmação do usuário |
 | `POST /api/leads` | `{"nome", "whatsapp", "categoria"?, "cidade"?, "uf"?, "bairro"?, "obs"?}` cadastra um lead à mão |
-| `PATCH /api/leads/{id}` | `{"status": "...", "obs": "..."}` (qualquer um dos dois) |
+| `PATCH /api/leads/{id}` | `{"status": "...", "obs": "..."}` (qualquer um dos dois). `{"retorno": "AAAA-MM-DD", "retorno_nota": "..."}` marca o dia de retomar a conversa (`""` desmarca) |
 | `POST /api/leads/{id}/evento` | `{"tipo": "whatsapp\|ligacao\|email\|nota", "txt": "..."}` |
 | `POST /api/leads/lote` | `{"ids": [...], "status": "..."}` muda o status de vários |
 | `GET /api/config` | Modelos de mensagem (`templates`), `padrao`, `auto_contatado` |
@@ -64,7 +64,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/envio` | Limite do dia, enviados hoje, restante, espera, `horario` (`inicio`, `fim`, `dias` 0 = segunda) e `fora_horario` (texto se agora está fora do horário de envio; `null` dentro) |
 | `PUT /api/horario` | `{"inicio", "fim", "dias", "feriados"?}` muda o horário de envio; `feriados` são os locais ("DD/MM" ou "DD/MM/AAAA"), os nacionais já contam. Só com pedido do usuário |
 | `POST /api/bloqueados` | `{"lead_id", "motivo"}` bloqueia o número de quem pediu para parar |
-| `GET /api/resumo` | Resumo do dia: enviados, respostas, para tratar, rascunhos, follow-ups prontos, leads disponíveis e `afazer` (lista do que fazer agora) |
+| `GET /api/resumo` | Resumo do dia: enviados, respostas, para tratar, rascunhos, follow-ups prontos, leads disponíveis, `retornos` (conversas combinadas para hoje ou atrasadas) e `afazer` (lista do que fazer agora) |
 | `GET /api/respostas` | Respostas a tratar com `classe` sugerida (`parar`, `recusa`, `reuniao`, `ja_tem`, `interesse`, `duvida`, `outro`), lida de todas as mensagens do lead desde o nosso último contato, `acao` e `dica` |
 | `POST /api/leads/{id}/tratada` | `{"nota"?}` "Já tratei": tira a última resposta da lista sem mudar o funil (volta se o lead mandar outra). Só com aprovação do usuário |
 | `GET /api/agendas`, `POST /api/agendas` | Buscas que se repetem: mesmo corpo de `POST /api/buscas` mais `dias` (0 = segunda … 6 = domingo) e `hora` (`HH:MM`) |
@@ -120,7 +120,8 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 2. Leia a conversa: `GET /api/leads/{id}/conversa`. Se vier vazia, o WhatsApp pode ter guardado a conversa sem o telefone: procure em `GET /api/conversas/sem-numero` pela prévia, mostre ao usuário a que parece ser (data e um trecho curto) e só vincule (`POST /api/leads/{id}/conversa`) depois que ele confirmar. Na dúvida, peça para ele escolher na ficha do lead (**Ver conversa → Escolher a conversa**). Nunca invente o que foi dito.
 3. Escreva a resposta à última mensagem dele: curta, no tom da conversa, respondendo o que foi perguntado. Não invente preço, prazo ou portfólio: se precisar de um dado que não está na conversa nem no lead, pergunte ao usuário antes.
 4. Crie o rascunho com `tipo: "resposta"` (aceito para leads em Novo, Contatado, Respondeu, Reunião ou Fechado, que são os clientes) e um `motivo` curto, por exemplo "Perguntou o preço".
-5. Diga ao usuário que a resposta está em Aprovar envios, no filtro **Resposta**, com a conversa visível acima do texto. Enviar a resposta não muda o status do funil; isso continua sendo decisão do usuário.
+5. Se o lead combinou um retorno ("vejo durante a semana", "me chama na segunda"), sugira marcar a data com `PATCH /api/leads/{id}` (`retorno`, `retorno_nota`) e marque quando o usuário concordar. No dia, o lead aparece em `retornos` do resumo; prepare um rascunho de resposta retomando a conversa.
+6. Diga ao usuário que a resposta está em Aprovar envios, no filtro **Resposta**, com a conversa visível acima do texto. Enviar a resposta não muda o status do funil; isso continua sendo decisão do usuário.
 
 ### 4. Começo do dia ("como está hoje?", "o que eu faço agora?")
 

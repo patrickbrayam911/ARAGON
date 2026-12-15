@@ -884,6 +884,13 @@ function desenhaLead(){
       </div>
       <div class="sec-t">Etapa do funil</div>
       <div class="stsel" id="stsel">${STATUS.map(([v,n])=>`<button data-st="${v}" class="${l.status===v?"on s-"+v:""}">${n}</button>`).join("")}</div>
+      ${l.status!=="descartado"?`<div class="sec-t">Retomar a conversa em</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <input class="in" type="date" id="rtDia" value="${esc(l.retorno||"")}" style="width:170px" aria-label="Data do retorno">
+        <input class="in" id="rtNota" maxlength="200" value="${esc(l.retorno_nota||"")}" placeholder="Ex.: disse que vê durante a semana" style="flex:1;min-width:160px" aria-label="Nota do retorno">
+        <button class="btn sm pri" id="rtSalva">${ic("check")}Salvar</button>${l.retorno?`<button class="btn sm" id="rtLimpa">Desmarcar</button>`:""}
+      </div>
+      <div class="hint">No dia, o lead aparece no Início em "O que fazer agora". Sai sozinho quando você envia uma resposta a ele pelo painel.</div>`:""}
       <div class="sec-t">Dados</div>
       ${num&&!l.bloqueado?`<div id="bqBox" style="margin-bottom:12px"><button class="btn sm danger" id="bqBtn">${ic("flag")}Bloquear número</button></div>`:""}
       <dl class="info">
@@ -910,6 +917,13 @@ function desenhaLead(){
     </div>`;
   $("#drX").onclick = fechaLead;
   $("#drEdit").onclick = editaLead;
+  const salvaRetorno = async dia => {
+    try{ leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}`,{method:"PATCH",body:{retorno:dia, retorno_nota:$("#rtNota")?.value||""}});
+      toast(dia ? "Retorno marcado" : "Retorno desmarcado"); desenhaLead(); carregaResumo?.(); }
+    catch(err){ toast(err.message); }
+  };
+  $("#rtSalva") && ($("#rtSalva").onclick = () => $("#rtDia").value ? salvaRetorno($("#rtDia").value) : toast("Escolha a data do retorno"));
+  $("#rtLimpa") && ($("#rtLimpa").onclick = () => salvaRetorno(""));
   $("#cvVer") && ($("#cvVer").onclick = () => verConversa(l));
   desenhaProjetos(l);
   $("#bqBtn") && ($("#bqBtn").onclick = () => {

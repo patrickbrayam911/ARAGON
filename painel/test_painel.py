@@ -1018,6 +1018,23 @@ class RespostasEResumo(ServidorHTTP):
                                     "status": "READ", "chat_jid": None,
                                     "respostas": [{"id": f"R{lid}", "t": t or time.time() - 60, "texto": texto}]}
 
+    def test_retorno_combinado(self):
+        hoje = time.strftime("%Y-%m-%d")
+        c, l = self.req("PATCH", "/api/leads/A", {"retorno": "31/12/2099", "retorno_nota": "vê na semana"})
+        self.assertEqual((c, l["retorno"], l["retorno_nota"]), (200, "2099-12-31", "vê na semana"))
+        self.assertEqual(self.req("GET", "/api/resumo")[1]["retornos"], [])               # ainda não chegou o dia
+        self.assertEqual(self.req("PATCH", "/api/leads/A", {"retorno": "amanhã"})[0], 400)
+        self.req("PATCH", "/api/leads/A", {"retorno": hoje, "retorno_nota": "vê na semana"})
+        r = self.req("GET", "/api/resumo")[1]
+        self.assertEqual([x["lead_id"] for x in r["retornos"]], ["A"])
+        self.assertTrue(any("Retomar 1 conversa" in a and "vê na semana" in a for a in r["afazer"]))
+        srv.leads["A"]["status"] = "respondeu"
+        rid = srv.criar_rascunho("A", "Oi, conseguiu ver?", "resposta")[0]["id"]
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True})[0], 200)
+        self.assertNotIn("retorno", srv.leads["A"])                                      # feito: sai sozinho
+        self.req("PATCH", "/api/leads/B", {"retorno": hoje})
+        self.assertEqual(self.req("PATCH", "/api/leads/B", {"retorno": ""})[1].get("retorno"), None)
+
     def test_le_todas_as_mensagens_desde_o_envio(self):
         self.resposta("A", "nao quero")
         srv.mensagens["MA"]["respostas"].append({"id": "R2", "t": time.time() - 30, "texto": "por favor"})
