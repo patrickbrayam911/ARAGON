@@ -20,6 +20,10 @@ Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh
 - **Modelos com "Para quem":** todos, só quem não tem site ou só quem já tem. **Gerar rascunhos** ganhou o filtro "Só com site", para oferecer automação ou melhoria a quem já tem site.
 - **Recuperar resultados:** busca com erro que já passou pelo motor ganhou o botão que traz o que foi coletado, sem rodar de novo.
 
+### Tela
+- **Celular:** o topo mostra só o nome da página atual, e os botões Fila e Nova busca não saem mais cortados.
+- **Capturas novas** no README, com a etapa Proposta enviada, o cartão Hoje e duas telas de celular. A demonstração (`scripts/demo_dados.py`) ganhou propostas, sites avaliados e números conferidos.
+
 ### Limpeza
 - Saíram os restos do kit original que o ARAGON não usa: guias e receitas do scraper em inglês, `SETUP.md`, exemplos, os comandos `/scrape*`, a skill `google-maps-scraper` e o `scrape.sh`. O `scripts/scrape.py` fica, porque o painel usa as funções dele.
 

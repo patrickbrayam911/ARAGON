@@ -92,6 +92,14 @@ def gerar():
                 l["historico"].append({"t": env, "tipo": "whatsapp", "txt": "Mensagem enviada pela fila"})
                 l["ultimo_contato"] = env
                 l["atualizado_em"] = env
+            if tem_site and n % 4:   # avaliação de site fictícia (o domínio example.com não é aberto de verdade)
+                probs = rnd.choice([[], ["Não tem botão de WhatsApp"],
+                                    ["Ainda tem texto de exemplo do tema (“Lorem ipsum”)", "Não tem botão de WhatsApp"]])
+                l["site_check"] = {"t": agora - DIA, "url": l["site"], "status": 200, "abre": True, "https": True,
+                                   "whatsapp": "Não tem botão de WhatsApp" not in probs, "celular": True,
+                                   "modelo": ["Lorem ipsum"] if len(probs) > 1 else [], "problemas": probs}
+            if n % 3:   # alguns ficam sem conferir, para os botões da tela Leads aparecerem com pendentes
+                l["wa_check"] = {"t": agora - DIA, "numero": tel, "existe": True}
             if st == "proposta":
                 dia = time.strftime("%Y-%m-%d", time.localtime(agora - rnd.randint(1, 5) * DIA))
                 l["proposta"] = {"valor": rnd.choice([60000, 120000, 250000]), "descricao": "Site profissional", "enviada_em": dia}

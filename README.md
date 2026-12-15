@@ -1,6 +1,6 @@
 # ARAGON — CRM de prospecção local com Google Maps e WhatsApp
 
-![Tour pelo painel: respostas para tratar, cartão Hoje, leads com pontuação, aprovar envios, funil, clientes e desempenho](docs/screenshots/tour.gif)
+![Tour pelo painel: respostas para tratar, cartão Hoje, leads com pontuação, ficha com proposta, aprovar envios, funil, clientes e desempenho](docs/screenshots/tour.gif)
 
 CRM gratuito para quem vende **sites, marketing ou sistemas** para pequenos negócios.
 A ideia vem do nome: como a aranha que dá nome ao projeto, o ARAGON **tece uma rede e espera no centro**.
@@ -13,12 +13,19 @@ responde. Você só decide e aprova. Tudo roda **no seu computador**, com os seu
 |---|---|
 | ![Lista de leads ordenada pela pontuação de 0 a 100](docs/screenshots/leads-pontuacao.jpg) | ![Rascunho de mensagem esperando aprovação](docs/screenshots/aprovar-envios.jpg) |
 | **Funil de vendas** | **Clientes e pagamentos** |
-| ![Funil em colunas, de Novo a Reunião marcada](docs/screenshots/funil.jpg) | ![Projetos vendidos, parcelas recebidas e a receber](docs/screenshots/clientes.jpg) |
+| ![Funil em colunas: Respondeu, Reunião marcada, Proposta enviada e Fechou negócio](docs/screenshots/funil.jpg) | ![Projetos vendidos, parcelas recebidas e a receber](docs/screenshots/clientes.jpg) |
 | **Respostas para tratar** | **Desempenho** |
 | ![Respostas no topo do Início, com Marcar como lida](docs/screenshots/inicio-respostas.jpg) | ![Taxa de resposta por tipo, modelo, categoria e cidade](docs/screenshots/desempenho.jpg) |
+| **O que fazer hoje** | **Proposta enviada** |
+| ![Cartão Hoje com propostas abertas e a lista do que fazer agora](docs/screenshots/inicio-hoje.jpg) | ![Ficha do lead com o valor da proposta e a data para retomar a conversa](docs/screenshots/ficha-proposta.jpg) |
+
+<p align="center">
+  <img src="docs/screenshots/celular-inicio.jpg" width="240" alt="No celular: cartão Hoje e o que fazer agora">
+  &nbsp;
+  <img src="docs/screenshots/celular-aprovar.jpg" width="240" alt="No celular: aprovar um rascunho de mensagem">
+</p>
 
 As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, telefones e sites fictícios.
-Elas são da versão 1.1.0 e ainda não mostram a etapa Proposta enviada nem os botões novos da 1.2.0.
 
 ## Destaques
 
