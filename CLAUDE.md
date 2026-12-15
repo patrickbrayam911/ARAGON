@@ -12,7 +12,6 @@ Seu papel: ajudar o usuário a encontrar negócios, escolher quem abordar, prepa
 | Pedido do usuário | Skill |
 |---|---|
 | Leads, funil, status, "quem chamo hoje", mensagem de WhatsApp, anotar contato, relatório, nova busca por nicho e cidade | `painel-crm` (`.claude/skills/painel-crm/SKILL.md`) |
-| Coleta bruta de negócios em CSV, sem passar pelo painel | `google-maps-scraper` (`.claude/skills/google-maps-scraper/SKILL.md`) |
 
 Carregue a skill antes de agir. Não escreva chamadas de API de memória.
 

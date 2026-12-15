@@ -55,7 +55,7 @@ As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, t
 - [`gosom/google-maps-scraper`](https://github.com/gosom/google-maps-scraper) em Docker, como motor de coleta
 - [Evolution API](https://github.com/EvolutionAPI/evolution-api) `v2.3.8` + Postgres em Docker (opcional, para enviar pelo WhatsApp)
 - systemd do usuário (Linux) para manter o painel sempre ligado
-- Claude Code com as skills `painel-crm` e `google-maps-scraper` para a rotina com agente
+- Claude Code com a skill `painel-crm` para a rotina com agente
 
 ## Rodando localmente
 
@@ -72,7 +72,7 @@ scripts/painel-servico.sh instalar         # Linux: painel como serviço, sobe c
 docker compose --profile whatsapp up -d    # opcional: WhatsApp pela Evolution API
 
 python3 painel/test_painel.py              # testes do painel
-python3 scripts/test_scrape.py             # testes do scraper
+python3 scripts/test_scrape.py             # testes das funções de coleta
 ```
 
 **Só quer experimentar?** Numa cópia separada do projeto, gere a base de demonstração e abra o painel em outra porta:
@@ -96,16 +96,16 @@ painel/
 ├─ test_painel.py     # testes offline, com a Evolution simulada
 └─ dados/             # seus leads e mensagens (fora do git)
 scripts/
-├─ scrape.py          # coleta direta no motor, sem o painel (CSV)
+├─ scrape.py          # funções de coleta usadas pelo painel (grade, e-mail, redes)
 ├─ demo_dados.py      # base de demonstração com empresas fictícias
 ├─ painel-servico.sh  # serviço systemd do painel
 └─ verificar_privacidade.py   # usado pela trava do git
-.claude/skills/       # skills do agente: painel-crm e google-maps-scraper
-docs/                 # manual, guia técnico, boas práticas de WhatsApp, guias do scraper, capturas
+.claude/skills/       # skill do agente: painel-crm
+docs/                 # manual, guia técnico, boas práticas de WhatsApp, capturas
 ```
 
 Documentação completa: [`docs/MANUAL.md`](docs/MANUAL.md) · [`docs/GUIA-TECNICO.md`](docs/GUIA-TECNICO.md) ·
-[`docs/whatsapp-boas-praticas.md`](docs/whatsapp-boas-praticas.md) · [`SETUP.md`](SETUP.md) · [`CHANGELOG.md`](CHANGELOG.md).
+[`docs/whatsapp-boas-praticas.md`](docs/whatsapp-boas-praticas.md) · [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Segurança e uso responsável
 

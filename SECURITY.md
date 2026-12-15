@@ -14,7 +14,7 @@ Do not expose port 8080 to a network without an authenticating proxy in front of
 ## Where to report
 
 Use GitHub's private
-[security advisory form](https://github.com/Mahanaicoach/google-maps-scraper-kit/security/advisories/new).
+[security advisory form](https://github.com/patrickbrayam911/ARAGON/security/advisories/new).
 Do not open a public issue for security problems.
 
 ## Out of scope
@@ -22,4 +22,4 @@ Do not open a public issue for security problems.
 - Bugs in the engine itself. Report those upstream to
   [gosom/google-maps-scraper](https://github.com/gosom/google-maps-scraper).
 - Problems that only occur after you expose the API to a network without an auth proxy.
-- Google rate-limiting your IP. That is expected behavior, covered in [SETUP.md](SETUP.md).
+- Google rate-limiting your IP. That is expected behavior, covered in [docs/MANUAL.md](docs/MANUAL.md).

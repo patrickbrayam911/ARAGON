@@ -1,6 +1,6 @@
 ---
 name: painel-crm
-description: Opera o CRM de prospecção local (painel/) deste kit pela API em localhost:8090. Use sempre que o usuário falar de leads, CRM, funil, prospecção, "quem eu devo chamar hoje", mensagem de WhatsApp para um lead, mudar status (novo, contatado, respondeu, reunião, fechado, descartado), anotar contato, relatório do funil ou rodar uma busca de negócios por nicho e cidade. Use também quando ele pedir "monte a lista de hoje", "prepare as mensagens", "automatize a prospecção" ou "deixe os rascunhos prontos", mesmo sem citar o painel. Para a coleta bruta no Google Maps sem o painel, use a skill google-maps-scraper.
+description: Opera o CRM de prospecção local (painel/) deste kit pela API em localhost:8090. Use sempre que o usuário falar de leads, CRM, funil, prospecção, "quem eu devo chamar hoje", mensagem de WhatsApp para um lead, mudar status (novo, contatado, respondeu, reunião, fechado, descartado), anotar contato, relatório do funil ou rodar uma busca de negócios por nicho e cidade. Use também quando ele pedir "monte a lista de hoje", "prepare as mensagens", "automatize a prospecção" ou "deixe os rascunhos prontos", mesmo sem citar o painel.
 ---
 
 # Painel CRM (prospecção local)

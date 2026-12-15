@@ -1,5 +1,5 @@
 {
-  "$comment": "Pre-approves the safe, local commands this kit uses so Claude can scrape on autopilot without a permission prompt each time. All entries are local-only (localhost / this folder's scripts / docker). Nothing here can reach the public internet except the scraper's own outbound calls.",
+  "$comment": "Pre-approves the safe, local commands this kit uses (Docker and the local engine on localhost:8080) so Claude can run searches without a permission prompt each time.",
   "permissions": {
     "allow": [
       "Bash(docker compose up:*)",
@@ -10,11 +10,7 @@
       "Bash(docker ps:*)",
       "Bash(curl http://localhost:8080:*)",
       "Bash(curl -s http://localhost:8080:*)",
-      "Bash(curl http://127.0.0.1:8080:*)",
-      "Bash(./scripts/scrape.sh:*)",
-      "Bash(bash scripts/scrape.sh:*)",
-      "Bash(python3 scripts/scrape.py:*)",
-      "Bash(python scripts/scrape.py:*)"
+      "Bash(curl http://127.0.0.1:8080:*)"
     ],
     "deny": []
   }

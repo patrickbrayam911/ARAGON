@@ -10,7 +10,7 @@ Auto-geocode (no coordinates needed):
     python3 scripts/scrape.py "cafes in Austin TX" --city "Austin, TX" --depth 5
 
 Batch (one job, many keywords) from a file (one keyword per line):
-    python3 scripts/scrape.py --keywords-file examples/queries.example.txt --city "Denver, CO"
+    python3 scripts/scrape.py --keywords-file my-queries.txt --city "Denver, CO"
 
 Whole city past Google's ~120 results per search (3 x 3 map tiles, run one at a time, deduped on place_id):
     python3 scripts/scrape.py "plumbers in Phoenix AZ" --city "Phoenix, AZ" --grid 3

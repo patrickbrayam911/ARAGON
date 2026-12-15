@@ -27,6 +27,7 @@ evolution_instances/
 *.session
 
 # Anotações locais de trabalho (não publicar)
+arquivo/
 handoff.md
 instrucoes.md
 

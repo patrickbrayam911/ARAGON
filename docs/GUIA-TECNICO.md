@@ -150,7 +150,7 @@ Os testes rodam offline, só com a biblioteca padrão do Python. Os do painel si
 
 ```bash
 python3 painel/test_painel.py      # painel: mensagens, limite diário, envio incerto, lead manual, edição de lead, bloqueio, filtro sem site, backup, follow-up, desempenho, rascunhos, envio só pelo navegador, agendas, respostas, resumo
-python3 scripts/test_scrape.py     # scraper
+python3 scripts/test_scrape.py     # funções de coleta (scripts/scrape.py) que o painel usa
 ```
 
 ## Trava contra dado pessoal no git
@@ -163,13 +163,3 @@ git config core.hooksPath .githooks
 
 Antes de cada commit e de cada push, `scripts/verificar_privacidade.py` bloqueia arquivos de `painel/dados/`, `painel/backups/` e `.env`, e qualquer telefone, e-mail ou ID de conversa que exista nos seus dados, além das chaves do `.env`. Valores extras (chave Pix, telefone de cliente que não é lead) vão em `.githooks/privados.local`, um por linha; esse arquivo fica fora do git. Números fictícios dos testes passam com um aviso. Para conferir à mão o que ainda não subiu: `python3 scripts/verificar_privacidade.py --pendentes`.
 
-## CLI do scraper
-
-Também é possível usar o coletor sem passar pelo painel. Exemplos:
-
-```bash
-python3 scripts/scrape.py "dentistas em Curitiba PR" --city "Curitiba, PR" --depth 5
-python3 scripts/scrape.py --keywords-file examples/queries.example.txt --city "Curitiba, PR"
-```
-
-Para detalhes das opções, consulte [SETUP.md](../SETUP.md) e os [guias](README.md). O kit também inclui a skill do scraper em [`.claude/skills/google-maps-scraper/SKILL.md`](../.claude/skills/google-maps-scraper/SKILL.md) e a skill do CRM em [`.claude/skills/painel-crm/SKILL.md`](../.claude/skills/painel-crm/SKILL.md).
