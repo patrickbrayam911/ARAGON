@@ -1723,10 +1723,16 @@ def pontuacao(l, taxas=None):
     if lead_bloqueado(l):
         return 0, ["Pediu para não receber mensagens"]
     pts, por = 10, []
+    av = l.get("site_check") or {}
     if not site_proprio(l.get("site")):
         pts += 40; por.append("Sem site próprio (+40)")
+    elif av and not av.get("abre"):
+        pts += 30; por.append("Site não abre (+30)")
     else:
         por.append("Já tem site")
+        ps = min(15, 5 * len(av.get("problemas") or []))
+        if ps:
+            pts += ps; por.append(f"Site com {len(av['problemas'])} problema{'s' if len(av['problemas']) > 1 else ''} (+{ps})")
     if l.get("whatsapp"):
         pts += 20; por.append("Tem WhatsApp (+20)")
     else:
@@ -1753,8 +1759,116 @@ def score_lead(l, taxas=None):
     return pontuacao(l, taxas)[0]
 
 
+# ── Avaliação do site do lead ──────────────────────────────────────────────────
+# Abre a página inicial uma vez e anota o que dá para ver de fora: se abre, se tem botão de
+# WhatsApp, se sobrou texto de exemplo do tema, HTTPS e versão para celular. Serve para a
+# pontuação e para a mensagem falar de algo real ("o site não abre", "não tem WhatsApp").
+SITE_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+SITE_VALIDADE = 30 * 86400        # reavalia depois de 30 dias
+SITE_LOTE_MAX = 30
+SINAIS_MODELO = [   # (trecho sem acento e em minúsculas, como aparece para o usuário)
+    ("lorem ipsum", "Lorem ipsum"), ("a small river named duden", "A small river named Duden"),
+    ("ola, mundo!", "Olá, mundo!"), ("hello world!", "Hello world!"), ("just another wordpress site", "Just another WordPress site"),
+    ("este e o seu primeiro post", "Este é o seu primeiro post"), ("sample page", "Sample Page"),
+    ("read more", "Read More"), ("case studies", "Case Studies"),
+]
+WA_RE = re.compile(r"wa\.me/|api\.whatsapp\.com|whatsapp\.com/send|web\.whatsapp\.com", re.I)
+sites_estado = {"rodando": False, "feitos": 0, "total": 0}
+
+
+def _baixa_site(url, timeout=12):
+    """(status HTTP, url final, html) ou (None, "", motivo do erro)."""
+    if not url.startswith(("http://", "https://")):
+        url = "http://" + url
+    r = urllib.request.Request(url, headers={"User-Agent": SITE_UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                                             "Accept-Language": "pt-BR,pt;q=0.9"})
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            return resp.status, resp.geturl(), resp.read(600_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, url, ""
+    except Exception as e:   # DNS, conexão recusada, certificado, tempo esgotado
+        motivo = getattr(e, "reason", e)
+        return None, "", str(motivo)[:120]
+
+
+def avaliar_site(url):
+    """Avaliação do site como o cliente veria. Não guarda o HTML."""
+    status, final, html = _baixa_site(url)
+    av = {"t": time.time(), "url": url, "status": status, "abre": bool(status and status < 400 and html)}
+    if not av["abre"]:
+        av["erro"] = f"erro {status}" if status else (html or "não respondeu")
+        av["problemas"] = ["O site não abre (" + av["erro"] + ")"]
+        return av
+    texto = norm(re.sub(r"<(script|style)[^>]*>.*?</\1>|<[^>]+>", " ", html, flags=re.S | re.I))
+    av.update(https=final.startswith("https://"), whatsapp=bool(WA_RE.search(html)),
+              celular=bool(re.search(r'<meta[^>]+name=["\']viewport', html, re.I)),
+              modelo=[rotulo for trecho, rotulo in SINAIS_MODELO if trecho in texto])
+    probs = []
+    if av["modelo"]:
+        probs.append("Ainda tem texto de exemplo do tema (" + ", ".join(f"“{m}”" for m in av["modelo"][:3]) + ")")
+    if not av["whatsapp"]:
+        probs.append("Não tem botão de WhatsApp")
+    if not av["https"]:
+        probs.append("Sem HTTPS: o navegador mostra “não seguro”")
+    if not av["celular"]:
+        probs.append("Não está adaptado para celular")
+    av["problemas"] = probs
+    return av
+
+
+def avaliar_site_lead(lid):
+    """Avalia e guarda em lead["site_check"]. Devolve (código, corpo)."""
+    with lock:
+        l = leads.get(lid)
+        site = l and l.get("site")
+    if not l:
+        return 404, {"erro": "Lead não encontrado."}
+    if not site_proprio(site):
+        return 400, {"erro": "Este lead não tem site próprio para avaliar."}
+    av = avaliar_site(site)
+    with lock:
+        l["site_check"] = av
+        registrar(l, "nota", "Site avaliado: " + ("; ".join(av["problemas"]) if av["problemas"] else "nada a apontar"))
+    salvar_leads()
+    return 200, av
+
+
+def precisa_avaliar(l, agora=None):
+    av = l.get("site_check")
+    return (site_proprio(l.get("site")) and l.get("status") in ("novo", "contatado", "respondeu")
+            and not lead_bloqueado(l) and (not av or (agora or time.time()) - av.get("t", 0) > SITE_VALIDADE))
+
+
+def avaliar_sites_lote(n=SITE_LOTE_MAX):
+    """Avalia em segundo plano, um site por vez, os leads com site ainda sem avaliação (ou antiga),
+    na ordem da pontuação. Devolve o estado; não roda dois lotes ao mesmo tempo."""
+    with lock:
+        if sites_estado["rodando"]:
+            return dict(sites_estado)
+        taxas = taxas_nicho()
+        ids = [l["id"] for l in sorted((l for l in leads.values() if precisa_avaliar(l)),
+                                       key=lambda l: -score_lead(l, taxas))][:max(1, min(SITE_LOTE_MAX, int(n or SITE_LOTE_MAX)))]
+        sites_estado.update(rodando=bool(ids), feitos=0, total=len(ids))
+    def roda():
+        try:
+            for lid in ids:
+                avaliar_site_lead(lid)
+                with lock:
+                    sites_estado["feitos"] += 1
+        finally:
+            with lock:
+                sites_estado["rodando"] = False
+    if ids:
+        threading.Thread(target=roda, daemon=True).start()
+    return dict(sites_estado)
+
+
 def motivo_lead(l):
-    partes = ["Sem site" if not site_proprio(l.get("site")) else "Tem site"]
+    av = l.get("site_check") or {}
+    partes = ["Sem site" if not site_proprio(l.get("site")) else "Site não abre" if av and not av.get("abre")
+              else f"Site com {len(av['problemas'])} problema{'s' if len(av['problemas']) > 1 else ''}" if av.get("problemas")
+              else "Tem site"]
     if l.get("nota"):
         partes.append(f"nota {str(l['nota']).replace('.', ',')} ({l.get('avaliacoes') or 0} avaliações)")
     return " · ".join(partes)
@@ -2749,6 +2863,10 @@ class H(BaseHTTPRequestHandler):
             return self._envia(200, evolution_estado())
         if path == "/api/mensagens":
             return self._envia(200, lista_mensagens())
+        if path == "/api/sites/avaliar":
+            with lock:
+                pend = sum(1 for l in leads.values() if precisa_avaliar(l))
+                return self._envia(200, dict(sites_estado) | {"pendentes": pend})
         if path == "/api/envio":
             return self._envia(200, estado_envio())
         if path == "/api/backups":
@@ -2976,6 +3094,11 @@ class H(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/leads/([\w-]+)/conversa", path)
         if m:   # vincular à mão a conversa cujo telefone o WhatsApp não informou
             return self._envia(*vincular_conversa(m.group(1), self._corpo().get("chat_lid")))
+        m = re.fullmatch(r"/api/leads/([\w-]+)/site", path)
+        if m:
+            return self._envia(*avaliar_site_lead(m.group(1)))
+        if path == "/api/sites/avaliar":
+            return self._envia(200, avaliar_sites_lote(self._corpo().get("n")))
         m = re.fullmatch(r"/api/leads/([\w-]+)/tratada", path)
         if m:
             d = self._corpo()

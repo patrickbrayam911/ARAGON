@@ -442,6 +442,8 @@ async function carregaResp(){
   if(novas.length){ toast(novas.length===1 ? `Nova resposta: ${novas[0].nome}` : `${novas.length} respostas novas`);
     if(rota().v==="inicio" && !leadAberto) VIEWS.inicio(); }
 }
+// Mesma regra do servidor (site_proprio): rede social, WhatsApp ou Linktree no lugar do site não conta.
+const siteProprio = s => !!s && !["instagram.com","facebook.com","wa.me","whatsapp.com","linktr.ee"].some(h => s.includes(h));
 async function carregaLeads(){ try{ S.leads = await api("/api/leads"); S.map = Object.fromEntries(S.leads.map(l=>[l.id,l])); }catch{} }
 async function carregaBuscas(){
   const antes = Object.fromEntries(S.buscas.map(b=>[b.id,b.estado]));
@@ -721,10 +723,19 @@ const POR_PAG = 50;
 VIEWS.leads = () => {
   crumbs([["Prospecção","#/buscas"],["Leads"]]);
   $("#page").innerHTML = `<div class="ph fade"><div><h1>Leads</h1><p>Todas as empresas encontradas, sem repetição. Clique em uma para abrir a ficha.</p></div>
-    <div class="acts"><button class="btn pri" id="bNovoLead">${ic("plus")}Novo lead</button><button class="btn" id="bCopia">${ic("copy")}Copiar WhatsApps</button><button class="btn" id="bExp">${ic("down")}Exportar para Excel</button></div></div>
+    <div class="acts"><button class="btn pri" id="bNovoLead">${ic("plus")}Novo lead</button><button class="btn" id="bSites" title="Abre os sites dos leads (um por vez) e anota se abrem, se têm WhatsApp e se sobrou texto do tema. Entra na pontuação.">${ic("spark")}Avaliar sites</button><button class="btn" id="bCopia">${ic("copy")}Copiar WhatsApps</button><button class="btn" id="bExp">${ic("down")}Exportar para Excel</button></div></div>
     <div class="card fade" id="tbl"></div>`;
   tabelaLeads($("#tbl"), () => S.leads, "todos", true);
   $("#bNovoLead").onclick = novoLead;
+  const acompanha = async () => {
+    const b = $("#bSites"); if(!b) return;
+    let e; try{ e = await api("/api/sites/avaliar"); }catch{ return; }
+    if(e.rodando){ b.disabled = true; b.innerHTML = `${ic("spark")}Avaliando ${e.feitos} de ${e.total}…`; setTimeout(acompanha, 2000); return; }
+    b.disabled = !e.pendentes; b.innerHTML = `${ic("spark")}Avaliar sites${e.pendentes?` (${e.pendentes})`:""}`;
+    if(e.total && e.feitos === e.total){ await carregaLeads(); if($("#tbl")?._draw) $("#tbl")._draw(); }
+  };
+  $("#bSites").onclick = async () => { try{ await api("/api/sites/avaliar",{method:"POST",body:{n:30}}); toast("Avaliando até 30 sites, um por vez"); acompanha(); }catch(err){ toast(err.message); } };
+  acompanha();
 };
 
 // Cadastro manual (indicação, teste com outro celular). Usa a mesma gaveta da ficha do lead.
@@ -897,7 +908,9 @@ function desenhaLead(){
         <dt>Telefone</dt><dd class="num">${esc(l.telefone||"—")} ${l.tel_tipo?`<span class="pill nodot">${l.tel_tipo}</span>`:""}</dd>
         ${l.whatsapp&&l.whatsapp!==l.tel_digitos?`<dt>WhatsApp</dt><dd class="num">${fTel(l.whatsapp)}</dd>`:""}
         <dt>E-mail</dt><dd>${l.email?esc(l.email):'<span class="muted">não encontrado</span>'}</dd>
-        <dt>Site</dt><dd>${l.site?`<a href="${esc(l.site)}" target="_blank" rel="noopener">${esc(dominio(l.site))}</a>`:'<span style="color:var(--warn);font-weight:600">Não tem site</span>'}</dd>
+        <dt>Site</dt><dd>${l.site?`<a href="${esc(l.site)}" target="_blank" rel="noopener">${esc(dominio(l.site))}</a>`:'<span style="color:var(--warn);font-weight:600">Não tem site</span>'}${siteProprio(l.site)?`
+          <div id="stBox" class="sm" style="margin-top:6px">${l.site_check?`<div class="xs muted">Avaliado em ${fData(l.site_check.t)}</div>${(l.site_check.problemas||[]).length?`<ul style="margin:4px 0;padding-left:18px">${l.site_check.problemas.map(p=>`<li>${esc(p)}</li>`).join("")}</ul>`:`<div>Nada a apontar: abre, tem WhatsApp e está pronto para celular.</div>`}`:""}
+          <button class="btn sm" id="stAval" style="margin-top:4px">${ic("spark")}${l.site_check?"Avaliar de novo":"Avaliar site"}</button></div>`:""}</dd>
         ${l.instagram?`<dt>Instagram</dt><dd><a href="${esc(l.instagram)}" target="_blank" rel="noopener">${esc(l.instagram.replace(/^https?:\/\/(www\.)?instagram\.com\//,"@").replace(/\/$/,""))}</a></dd>`:""}
         ${l.facebook?`<dt>Facebook</dt><dd><a href="${esc(l.facebook)}" target="_blank" rel="noopener">${esc(l.facebook.replace(/^https?:\/\/(www\.|m\.)?facebook\.com\//,""))}</a></dd>`:""}
         ${l.linkedin?`<dt>LinkedIn</dt><dd><a href="${esc(l.linkedin)}" target="_blank" rel="noopener">abrir perfil</a></dd>`:""}
@@ -917,6 +930,11 @@ function desenhaLead(){
     </div>`;
   $("#drX").onclick = fechaLead;
   $("#drEdit").onclick = editaLead;
+  $("#stAval") && ($("#stAval").onclick = async e => {
+    e.target.disabled = true; e.target.textContent = "Abrindo o site…";
+    try{ await api(`/api/leads/${encodeURIComponent(l.id)}/site`,{method:"POST"}); leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}`); upsertLead(leadAberto); desenhaLead(); }
+    catch(err){ toast(err.message); e.target.disabled = false; }
+  });
   const salvaRetorno = async dia => {
     try{ leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}`,{method:"PATCH",body:{retorno:dia, retorno_nota:$("#rtNota")?.value||""}});
       toast(dia ? "Retorno marcado" : "Retorno desmarcado"); desenhaLead(); carregaResumo?.(); }

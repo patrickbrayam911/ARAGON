@@ -58,6 +58,8 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/rascunhos` | Rascunhos pendentes (`?estado=todos` para todos). `invalido` traz o motivo se o lead mudou |
 | `PATCH /api/rascunhos/{id}` | `{"texto": "..."}` corrige um rascunho pendente |
 | `POST /api/rascunhos/{id}/descartar` | Descarta o rascunho (não mexe no lead) |
+| `POST /api/leads/{id}/site` | Abre o site do lead e guarda em `site_check`: `abre`, `whatsapp`, `https`, `celular`, `modelo` (texto de exemplo do tema que sobrou) e `problemas` (frases prontas). Entra na pontuação. Use os `problemas` na mensagem para quem já tem site |
+| `POST /api/sites/avaliar` `{"n"?}` e `GET /api/sites/avaliar` | Avalia em segundo plano, um por vez, até 30 sites ainda sem avaliação; o GET mostra o andamento e quantos faltam |
 | `GET /api/followup` | Quem já pode receber o follow-up (com prazo), quantos ainda esperam os 3 dias e `perdidos_semana` (perderam os 14 dias sem follow-up) |
 | `GET /api/mensagens` | Envios pela Evolution com entrega, leitura, respostas e `optout` |
 | `GET /api/desempenho?dias=30` | Taxa de resposta por tipo, modelo, categoria e cidade |

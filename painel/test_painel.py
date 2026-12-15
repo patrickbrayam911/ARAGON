@@ -921,6 +921,38 @@ class Rascunhos(ServidorHTTP):
         self.assertGreater(len({r["modelo"] for r in g["criados"]}), 1)   # alterna modelos
         self.assertEqual(self.req("GET", "/api/candidatos", navegador=False)[1], [])   # já têm rascunho
 
+    def test_avaliar_site(self):
+        paginas = {
+            "https://ok.com.br": (200, "https://ok.com.br/", '<meta name="viewport" content="x"><a href="https://wa.me/554899">WhatsApp</a>'),
+            "http://tema.com.br": (200, "http://tema.com.br/", "<h2>Case Studies</h2><p>A small river named Duden flows</p><a>Read More</a>"),
+            "https://fora.com.br": (None, "", "Name or service not known"),
+        }
+        orig = srv._baixa_site
+        srv._baixa_site = lambda url, timeout=12: paginas[url]
+        try:
+            ok = srv.avaliar_site("https://ok.com.br")
+            self.assertEqual((ok["abre"], ok["problemas"]), (True, []))
+            tema = srv.avaliar_site("http://tema.com.br")
+            self.assertEqual(tema["modelo"], ["A small river named Duden", "Read More", "Case Studies"])
+            self.assertEqual(len(tema["problemas"]), 4)   # texto do tema, sem WhatsApp, sem HTTPS, sem celular
+            srv.leads["A"].update(site="https://fora.com.br", nota=0, avaliacoes=0)
+            c, av = self.req("POST", "/api/leads/A/site", navegador=False)
+            self.assertEqual((c, av["abre"]), (200, False))
+            self.assertIn("Site não abre (+30)", srv.pontuacao(srv.leads["A"], {"geral": 0})[1])
+            self.assertEqual(srv.motivo_lead(srv.leads["A"]), "Site não abre")
+            srv.leads["B"].update(site="")
+            self.assertEqual(self.req("POST", "/api/leads/B/site", navegador=False)[0], 400)
+            srv.leads["C"].update(site="http://tema.com.br")
+            srv.avaliar_sites_lote(5)
+            for _ in range(50):
+                if not srv.sites_estado["rodando"]:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(srv.leads["C"]["site_check"]["problemas"]), 4)
+            self.assertEqual(self.req("GET", "/api/sites/avaliar", navegador=False)[1]["pendentes"], 0)
+        finally:
+            srv._baixa_site = orig
+
     def test_modelo_para_quem_tem_site(self):
         srv.leads["A"].update(site="https://a.com.br", nome="Ateliê A")
         srv.leads["B"].update(site="", nome="Barbearia B")
