@@ -1825,6 +1825,14 @@ def enviar_rascunho(rid, texto=None, fora_horario_ok=False):
 # Regras simples sobre o texto sem acento. É uma sugestão para ordenar o trabalho: quem decide
 # o status é o usuário (ou o agente, pedindo aprovação antes).
 CLASSES = [   # (classe, rótulo, regex) na ordem de prioridade
+    # Recusa educada ("no momento não temos interesse"): descarta sem bloquear. Vem antes de tudo,
+    # porque costuma vir junto de uma saudação com "?" ou de um "agradeço".
+    ("recusa", "Sem interesse", re.compile(r"\b(nao (temos|ha|tem) (interesse|necessidade)|nao (tenho|temos) necessidade|"
+                                           r"nao (estou|estamos|to|tou) (precisando|interessad\w*|procurando)|"
+                                           r"nao (preciso|precisamos|necessito|necessitamos)|nao (e|eh) o momento|"
+                                           r"no momento nao (temos|tenho|estou|estamos|preciso|precisamos|ha)|"
+                                           r"infelizmente nao|dispens\w*|nao vamos (precisar|querer|fazer)|"
+                                           r"(obrigad\w*|agradec\w*)[^.!?]{0,30}\bmas nao)\b")),
     ("reuniao", "Quer conversar", re.compile(r"\b(reuniao|marcar|agendar|agenda|horario|me liga|pode ligar|liga\w* pra mim|"
                                                r"chamada|ligacao|(conversar|falar|ligar)\b.{0,20}\b(amanha|hoje|semana que vem|"
                                                r"segunda|terca|quarta|quinta|sexta))\b")),
@@ -1838,6 +1846,7 @@ CLASSES = [   # (classe, rótulo, regex) na ordem de prioridade
 SUGESTAO = {
     "parar": ("bloquear", "Pediu para parar ou disse que não tem interesse: descarte e bloqueie o número hoje."),
     "reuniao": ("reuniao", "Quer conversar: combine dia e hora e mude para Reunião."),
+    "recusa": ("descartado", "Recusou com educação: descarte (sem bloquear). Se quiser, agradeça numa linha."),
     "ja_tem": ("descartado", "Já tem site ou fornecedor: agradeça e descarte (sem bloquear)."),
     "interesse": ("responder", "Mostrou interesse: responda hoje, com o exemplo ou o portfólio."),
     "duvida": ("responder", "Fez uma pergunta: responda e explique em uma ou duas frases."),
@@ -1851,19 +1860,36 @@ def classificar(texto):
         return "parar", "Pediu para parar"
     t = norm(texto)
     for classe, rotulo, rx in CLASSES:
-        if rx.search(t):
+        m = rx.search(t)
+        if m:
+            # "Já tenho site, mas se quiser mandar um modelo…": o que vem depois do "já tenho" manda
+            if classe == "ja_tem" and CLASSES_RX["interesse"].search(t[m.end():]):
+                return "interesse", "Interessado"
             return classe, rotulo
     return "outro", "Outra resposta"
+
+
+CLASSES_RX = {c: rx for c, _, rx in CLASSES}
+
+
+def _novas_respostas(lid, reais):
+    """Mensagens do lead desde o nosso último contato (fila, wa.me ou celular), juntas num texto só:
+    "não quero" + "por favor" se lê como um pedido. Sem contato registrado, vale só a última."""
+    l = leads.get(lid) or {}
+    ultimo = max([m["enviado_em"] for m in mensagens.values() if m["lead_id"] == lid] +
+                 [e["t"] for e in l.get("historico", []) if e["tipo"] == "whatsapp"], default=0)
+    novas = [r for r in reais if r["t"] > ultimo] or reais[-1:]
+    return "\n".join(str(r.get("texto", "")) for r in novas)
 
 
 def respostas_para_tratar():
     """Leads em Respondeu (ou ainda em Contatado) com resposta pela fila, da mais recente para a mais antiga."""
     with lock:
-        por_lead = {}
+        por_lead, reais_por_lead = {}, {}
         for lid in {m["lead_id"] for m in mensagens.values()}:
             reais = [r for r in respostas_lead(lid) if not r["auto"]]
             if reais:
-                por_lead[lid] = reais[-1]
+                por_lead[lid], reais_por_lead[lid] = reais[-1], reais
         em_conversa = {r["dono"] for r in por_lead.values() if (mensagens.get(r["dono"]) or {}).get("resposta")}
         enviado = {}   # último contato nosso por lead: pela fila ou registrado à mão (wa.me, celular)
         for m in mensagens.values():
@@ -1881,10 +1907,11 @@ def respostas_para_tratar():
             ultimo = max([enviado.get(lid, 0)] + [e["t"] for e in l.get("historico", []) if e["tipo"] == "whatsapp"])
             if ultimo > r["t"]:   # já respondemos depois da última mensagem dele
                 continue
-            classe, rotulo = classificar(r.get("texto", ""))
+            texto = _novas_respostas(lid, reais_por_lead[lid])
+            classe, rotulo = classificar(texto)
             acao, dica = SUGESTAO[classe]
             out.append({"lead_id": lid, "nome": l["nome"], "status": l["status"], "categoria": l.get("categoria", ""),
-                        "cidade": l.get("cidade", ""), "resposta": r.get("texto", ""), "t": r["t"],
+                        "cidade": l.get("cidade", ""), "resposta": texto, "t": r["t"],
                         "classe": classe, "rotulo": rotulo, "acao": acao, "dica": dica,
                         "rascunho_pendente": _pendente(lid)})
     return sorted(out, key=lambda x: -x["t"])
@@ -1901,7 +1928,7 @@ def marcar_tratada(lid, nota="", forcar=False):
         reais = [r for r in respostas_lead(lid) if not r["auto"]]
         if not reais:
             return 400, {"erro": "Este lead não tem resposta para tratar."}
-        if classificar(reais[-1].get("texto", ""))[0] == "parar" and not forcar:   # pedido de parar se resolve bloqueando
+        if classificar(_novas_respostas(lid, reais))[0] == "parar" and not forcar:   # pedido de parar se resolve bloqueando
             return 400, {"erro": "Essa resposta parece um pedido para parar. Bloqueie o número ou, se não for, use \"Não é pedido para parar\"."}
         l["resposta_tratada"] = reais[-1]["t"]
         registrar(l, "nota", "Resposta tratada" + (f": {nota}" if nota else " (sem nada a responder)"))

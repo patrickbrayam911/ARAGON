@@ -986,6 +986,13 @@ class RespostasEResumo(ServidorHTTP):
             "Quanto custa?": "interesse", "Pode mandar sim": "interesse", "Tenho interesse": "interesse",
             "Quem fala?": "duvida", "Do que se trata": "duvida",
             "Bom dia": "outro", "👍": "outro", "Para que serve isso?": "duvida",
+            # recusas educadas: descartar, sem bloquear
+            "Bom dia, tudo certo e você ? Agradecemos o contato, infelizmente no momento não temos interesse.": "recusa",
+            "No momento não estou precisando do seu serviço. Deus abençoe": "recusa",
+            "Não precisamos, obrigado": "recusa", "Agradeço, mas não": "recusa",
+            # já tem site, mas aceita ver: o que vem depois manda
+            "boa tarde amigo!\njá tenho um site\nmas se quiser mandar um modelo, posso melhorar o meu": "interesse",
+            "nao quero\npor favor": "parar",
         }
         for texto, esperado in casos.items():
             self.assertEqual(srv.classificar(texto)[0], esperado, texto)
@@ -995,6 +1002,12 @@ class RespostasEResumo(ServidorHTTP):
         srv.mensagens[f"M{lid}"] = {"id": f"M{lid}", "lead_id": lid, "texto": "Oi", "enviado_em": time.time() - 3600,
                                     "status": "READ", "chat_jid": None,
                                     "respostas": [{"id": f"R{lid}", "t": t or time.time() - 60, "texto": texto}]}
+
+    def test_le_todas_as_mensagens_desde_o_envio(self):
+        self.resposta("A", "nao quero")
+        srv.mensagens["MA"]["respostas"].append({"id": "R2", "t": time.time() - 30, "texto": "por favor"})
+        _, r = self.req("GET", "/api/respostas", navegador=False)
+        self.assertEqual((r[0]["classe"], r[0]["resposta"]), ("parar", "nao quero\npor favor"))
 
     def test_respostas_para_tratar(self):
         self.resposta("A", "Quanto custa?")

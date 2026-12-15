@@ -65,7 +65,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `PUT /api/horario` | `{"inicio", "fim", "dias"}` muda o horário de envio. Só com pedido do usuário |
 | `POST /api/bloqueados` | `{"lead_id", "motivo"}` bloqueia o número de quem pediu para parar |
 | `GET /api/resumo` | Resumo do dia: enviados, respostas, para tratar, rascunhos, follow-ups prontos, leads disponíveis e `afazer` (lista do que fazer agora) |
-| `GET /api/respostas` | Respostas a tratar com `classe` sugerida (`parar`, `reuniao`, `ja_tem`, `interesse`, `duvida`, `outro`), `acao` e `dica` |
+| `GET /api/respostas` | Respostas a tratar com `classe` sugerida (`parar`, `recusa`, `reuniao`, `ja_tem`, `interesse`, `duvida`, `outro`), lida de todas as mensagens do lead desde o nosso último contato, `acao` e `dica` |
 | `POST /api/leads/{id}/tratada` | `{"nota"?}` "Já tratei": tira a última resposta da lista sem mudar o funil (volta se o lead mandar outra). Só com aprovação do usuário |
 | `GET /api/agendas`, `POST /api/agendas` | Buscas que se repetem: mesmo corpo de `POST /api/buscas` mais `dias` (0 = segunda … 6 = domingo) e `hora` (`HH:MM`) |
 | `PATCH /api/agendas/{id}`, `DELETE /api/agendas/{id}` | `{"ativo": false}` pausa; DELETE apaga a agenda (as buscas já feitas ficam) |

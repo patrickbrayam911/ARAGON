@@ -1246,8 +1246,8 @@ async function desenhaTratar(){
         <div class="row" style="gap:6px;flex-wrap:wrap">
           ${parar?`<button class="btn sm danger" data-bloq="${esc(x.lead_id)}">${ic("x")}Bloquear número</button>`:""}
           ${!parar&&l.whatsapp?`<a class="btn sm" href="https://wa.me/${esc(l.whatsapp)}" target="_blank" rel="noopener">${ic("wa")}Responder no WhatsApp</a>`:""}
-          ${!parar&&x.classe!=="ja_tem"&&!["reuniao","fechado"].includes(x.status)?`<button class="btn sm" data-tr="${esc(x.lead_id)}" data-st="reuniao">Marcar Reunião</button>`:""}
-          ${x.classe==="ja_tem"?`<button class="btn sm danger" data-tr="${esc(x.lead_id)}" data-st="descartado">Descartar</button>`:""}
+          ${!parar&&!["ja_tem","recusa"].includes(x.classe)&&!["reuniao","fechado"].includes(x.status)?`<button class="btn sm" data-tr="${esc(x.lead_id)}" data-st="reuniao">Marcar Reunião</button>`:""}
+          ${["ja_tem","recusa"].includes(x.classe)?`<button class="btn sm danger" data-tr="${esc(x.lead_id)}" data-st="descartado">Descartar</button>`:""}
           <button class="btn sm" data-ficha="${esc(x.lead_id)}">Abrir ficha</button>
           ${parar?`<button class="btn sm ghost" data-ok="${esc(x.lead_id)}" data-forcar="1" title="Use só se a resposta não for um pedido para parar">Não é pedido para parar</button>`
                  :`<button class="btn sm" data-ok="${esc(x.lead_id)}" title="Tira da lista sem mudar o funil. Se a pessoa mandar outra mensagem, ela volta.">${ic("check")}Marcar como lida</button>`}
