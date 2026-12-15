@@ -7,7 +7,7 @@ A ideia vem do nome: como a aranha que dá nome ao projeto, o ARAGON **tece uma 
 Ele busca empresas no Google Maps, dá uma nota para cada uma, prepara as mensagens e avisa quando alguém
 responde. Você só decide e aprova. Tudo roda **no seu computador**, com os seus leads e o seu WhatsApp.
 
-**Versão atual:** 1.1.0 · [Novidades](CHANGELOG.md) · [Manual do usuário](docs/MANUAL.md) · Licença MIT
+**Versão atual:** 1.2.0 · [Novidades](CHANGELOG.md) · [Manual do usuário](docs/MANUAL.md) · Licença MIT
 
 | Leads com pontuação | Aprovar envios |
 |---|---|
@@ -27,9 +27,12 @@ As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, t
   dispara mensagem sozinho. Nunca há envio em lote.
 - **Pontuação de 0 a 100 que aprende.** Sem site próprio, WhatsApp, nota e avaliações, mais a **taxa de
   resposta real** do nicho, suavizada pela média enquanto há poucos envios. Cada ponto vem com o motivo.
-- **Ritmo que protege o seu número.** Limite diário e intervalo entre envios no servidor, aviso fora do
-  horário de envio, follow-up único com prazo de 14 dias e bloqueio do número de quem pede para parar,
-  mesmo que a empresa volte numa busca nova.
+- **Ritmo que protege o seu número.** Limite diário e intervalo entre envios no servidor (só para
+  prospecção: responder é livre), aviso fora do horário e nos feriados, follow-up único com prazo de
+  14 dias, a mesma empresa nunca abordada duas vezes e bloqueio do número de quem pede para parar,
+  mesmo que ela volte numa busca nova.
+- **Olha o site do lead por você.** Abre o site de quem já tem um e anota se está fora do ar, sem
+  botão de WhatsApp ou com texto de exemplo do tema: vira pontuação e assunto para a mensagem.
 - **Respostas não se perdem.** O painel acompanha o WhatsApp a cada 30 segundos, separa respostas
   automáticas, sugere o próximo passo e põe tudo no topo do Início, com aviso na área de trabalho.
 - **Busca resistente.** Se o motor do Google Maps travar, o painel guarda o que já coletou, reinicia o

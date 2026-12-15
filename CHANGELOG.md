@@ -4,6 +4,23 @@ Cada versão lista o que mudou para quem usa o painel. A versão instalada apare
 
 Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh reiniciar` no Linux, ou feche e abra o `python3 painel/server.py`). Seus dados em `painel/dados/` não mudam.
 
+## [1.2.0] - 2026-12-15
+
+### Respostas e conversas
+- **Respostas fora do limite diário:** só primeiro contato e follow-up contam no limite e no intervalo entre envios. Responder quem escreveu para você sai na hora, mesmo com o limite do dia atingido.
+- **Classificação mais certeira:** recusa educada ("no momento não temos interesse") vira **Sem interesse**, com botão **Descartar**, em vez de cair em Pergunta. O painel lê todas as mensagens que a pessoa mandou desde o seu último contato ("não quero" + "por favor" é pedido para parar), e "já tenho site, mas pode mandar" conta como interesse.
+- **Retomar a conversa em:** na ficha do lead, marque o dia combinado ("vejo durante a semana"). No dia, ele aparece no Início em "O que fazer agora" e sai sozinho quando você responde.
+
+### Prospecção
+- **A mesma empresa não é abordada duas vezes:** quando dois cadastros do Google têm o mesmo WhatsApp, depois que um é abordado o outro não recebe primeiro contato nem um segundo follow-up.
+- **Feriados:** os nacionais (inclusive Carnaval, Sexta-feira Santa e Corpus Christi) contam como fora do horário e não entram no prazo do follow-up. Os locais você cadastra em Configurações → Horário de envio.
+- **Avaliar sites:** o painel abre o site de quem já tem um e anota se abre, se tem WhatsApp, se sobrou texto de exemplo do tema, HTTPS e versão para celular. Entra na pontuação e aparece na ficha.
+- **Modelos com "Para quem":** todos, só quem não tem site ou só quem já tem. **Gerar rascunhos** ganhou o filtro "Só com site", para oferecer automação ou melhoria a quem já tem site.
+- **Recuperar resultados:** busca com erro que já passou pelo motor ganhou o botão que traz o que foi coletado, sem rodar de novo.
+
+### Limpeza
+- Saíram os restos do kit original que o ARAGON não usa: guias e receitas do scraper em inglês, `SETUP.md`, exemplos, os comandos `/scrape*`, a skill `google-maps-scraper` e o `scrape.sh`. O `scripts/scrape.py` fica, porque o painel usa as funções dele.
+
 ## [1.1.0] - 2026-12-12
 
 ### Automação com aprovação
