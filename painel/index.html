@@ -1552,11 +1552,14 @@ async function desenhaHorario(){
       <label for="hrFim">às</label><input class="in num" id="hrFim" type="number" min="1" max="24" value="${h.fim}" style="width:76px"><span>h</span>
       <button class="btn pri" id="hrSalva" style="margin-left:auto">${ic("check")}Salvar</button>
     </div>
+    <label for="hrFer" style="display:block;margin-top:14px">Feriados locais (municipais e estaduais)</label>
+    <input class="in" id="hrFer" style="width:100%" placeholder="Ex.: 08/09 (todo ano), 24/12/2026 (só esse dia)" value="${esc((h.feriados||[]).map(f => f.length===10 ? f.slice(8)+"/"+f.slice(5,7)+"/"+f.slice(0,4) : f.slice(3)+"/"+f.slice(0,2)).join(", "))}">
+    <div class="hint">Os feriados nacionais (Natal, Carnaval, Sexta-feira Santa, Corpus Christi…) já contam: neles o painel trata o dia como fora do horário e não conta no prazo do follow-up.${(e.proximos_feriados||[]).length?` Próximos: ${e.proximos_feriados.map(f => `${esc(f.nome)} em ${f.dia.slice(8)}/${f.dia.slice(5,7)}`).join(", ")}.`:""}</div>
     <div class="hint" id="hrInfo">${e.fora_horario?`Agora: fora do horário.`:`Agora: dentro do horário.`}</div>`;
   const alterna = c => { const i = +c.dataset.d; sel.has(i) ? sel.delete(i) : sel.add(i); c.classList.toggle("on"); c.setAttribute("aria-checked", sel.has(i)); };
   $$("#hrDias .chip").forEach(c => { c.onclick = () => alterna(c); c.onkeydown = ev => { if(ev.key===" "||ev.key==="Enter"){ ev.preventDefault(); alterna(c); } }; });
   $("#hrSalva").onclick = async () => {
-    try{ await api("/api/horario",{method:"PUT",body:{inicio:+$("#hrIni").value, fim:+$("#hrFim").value, dias:[...sel]}});
+    try{ await api("/api/horario",{method:"PUT",body:{inicio:+$("#hrIni").value, fim:+$("#hrFim").value, dias:[...sel], feriados:$("#hrFer").value}});
       toast("Horário de envio salvo"); desenhaHorario(); }
     catch(err){ toast(err.message); }
   };

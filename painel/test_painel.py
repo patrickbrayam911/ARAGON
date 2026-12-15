@@ -3,7 +3,7 @@
 A Evolution API é simulada no formato real da v2.3.8 e os dados vão para uma pasta
 temporária: nada é lido nem gravado em painel/dados.
 Rodar: python3 painel/test_painel.py"""
-import importlib.util, json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request, zipfile
+import datetime, importlib.util, json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request, zipfile
 from http.server import ThreadingHTTPServer
 
 _spec = importlib.util.spec_from_file_location(
@@ -1102,7 +1102,7 @@ class HorarioComercial(ServidorHTTP):
         f = self._orig["fora_horario"]
         t = lambda dia, hora: time.mktime((2026, 12, dia, hora, 0, 0, 0, 0, -1))
         c, e = self.req("PUT", "/api/horario", {"inicio": 8, "fim": 20, "dias": [0, 1, 2, 3, 4, 5]})
-        self.assertEqual((c, e["horario"]), (200, {"inicio": 8, "fim": 20, "dias": [0, 1, 2, 3, 4, 5]}))
+        self.assertEqual((c, e["horario"]), (200, {"inicio": 8, "fim": 20, "dias": [0, 1, 2, 3, 4, 5], "feriados": []}))
         self.assertIsNone(f(t(12, 10)))                      # sábado agora vale
         self.assertIsNone(f(t(14, 19)))                      # segunda, 19h
         self.assertIn("segunda", f(t(13, 10)))               # domingo: próximo dia de envio é segunda
@@ -1112,6 +1112,26 @@ class HorarioComercial(ServidorHTTP):
             self.assertEqual(self.req("PUT", "/api/horario", ruim)[0], 400, ruim)
         self.assertEqual(srv.config["horario"]["fim"], 20)   # o inválido não muda nada
         self.assertEqual(self.req("GET", "/api/status")[1]["versao"], srv.VERSAO)
+
+    def test_feriados(self):
+        f = self._orig["fora_horario"]
+        t = lambda m, dia, hora: time.mktime((2026, m, dia, hora, 0, 0, 0, 0, -1))
+        self.assertEqual(srv.feriado(datetime.date(2026, 12, 25)), "Natal")
+        self.assertEqual(srv.feriado(datetime.date(2026, 4, 3)), "Sexta-feira Santa")    # Páscoa: 05/04/2026
+        self.assertEqual(srv.feriado(datetime.date(2026, 2, 17)), "Carnaval")
+        self.assertEqual(srv.feriado(datetime.date(2026, 6, 4)), "Corpus Christi")
+        self.assertIsNone(srv.feriado(datetime.date(2026, 12, 24)))
+        msg = f(t(12, 25, 10))                                 # sexta, Natal
+        self.assertIn("feriado (Natal)", msg); self.assertIn("segunda", msg)
+        # follow-up enviado em 11/12 vence em 25/12: de 21/12 a 25/12 são 4 dias de envio, não 5
+        self.assertEqual(srv.prazo_followup(t(12, 11, 10), t(12, 21, 10))["uteis"], 4)
+        c, e = self.req("PUT", "/api/horario", {"inicio": 9, "fim": 18, "dias": [0, 1, 2, 3, 4], "feriados": "08/09, 24/12/2026"})
+        self.assertEqual((c, e["horario"]["feriados"]), (200, ["09-08", "2026-12-24"]))
+        self.assertEqual(srv.feriado(datetime.date(2027, 9, 8)), "Feriado local")
+        self.assertIn("feriado", f(t(12, 24, 10)))
+        self.assertEqual(self.req("PUT", "/api/horario", {"inicio": 9, "fim": 18, "dias": [0], "feriados": "31/02"})[0], 400)
+        self.assertEqual(srv.proximos_feriados(2, t(12, 20, 10)), [{"dia": "2026-12-24", "nome": "Feriado local"},
+                                                                    {"dia": "2026-12-25", "nome": "Natal"}])
 
     def test_envio_direto_pede_confirmacao(self):
         c, r = self.envia("A")

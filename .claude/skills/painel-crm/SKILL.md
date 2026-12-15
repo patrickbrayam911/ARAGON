@@ -62,7 +62,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/mensagens` | Envios pela Evolution com entrega, leitura, respostas e `optout` |
 | `GET /api/desempenho?dias=30` | Taxa de resposta por tipo, modelo, categoria e cidade |
 | `GET /api/envio` | Limite do dia, enviados hoje, restante, espera, `horario` (`inicio`, `fim`, `dias` 0 = segunda) e `fora_horario` (texto se agora está fora do horário de envio; `null` dentro) |
-| `PUT /api/horario` | `{"inicio", "fim", "dias"}` muda o horário de envio. Só com pedido do usuário |
+| `PUT /api/horario` | `{"inicio", "fim", "dias", "feriados"?}` muda o horário de envio; `feriados` são os locais ("DD/MM" ou "DD/MM/AAAA"), os nacionais já contam. Só com pedido do usuário |
 | `POST /api/bloqueados` | `{"lead_id", "motivo"}` bloqueia o número de quem pediu para parar |
 | `GET /api/resumo` | Resumo do dia: enviados, respostas, para tratar, rascunhos, follow-ups prontos, leads disponíveis e `afazer` (lista do que fazer agora) |
 | `GET /api/respostas` | Respostas a tratar com `classe` sugerida (`parar`, `recusa`, `reuniao`, `ja_tem`, `interesse`, `duvida`, `outro`), lida de todas as mensagens do lead desde o nosso último contato, `acao` e `dica` |

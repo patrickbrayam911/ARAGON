@@ -1244,7 +1244,8 @@ def estado_envio(agora=None):
             "respostas_enviadas_hoje": resp_hoje,
             "restante": max(0, limite - len(hoje)), "espera": espera,
             "limite_max": LIMITE_MAX, "intervalo_min": INTERVALO_MIN, "fora_horario": fora_horario(agora),
-            "horario": dict(zip(("inicio", "fim", "dias"), regras_horario()))}
+            "horario": dict(zip(("inicio", "fim", "dias"), regras_horario())) | {"feriados": feriados_extras()},
+            "proximos_feriados": proximos_feriados(3, agora)}
 
 
 # Horário comercial para prospecção: primeiro contato e follow-up fora dele pedem confirmação extra.
@@ -1266,8 +1267,67 @@ def regras_horario():
     return ini, fim, dias or [0, 1, 2, 3, 4]
 
 
+# Feriados: os nacionais são calculados (os móveis a partir da Páscoa). Os municipais e estaduais o
+# usuário cadastra em Configurações → Horário de envio ("MM-DD" todo ano ou "AAAA-MM-DD" uma vez).
+FERIADOS_FIXOS = {"01-01": "Confraternização Universal", "04-21": "Tiradentes", "05-01": "Dia do Trabalho",
+                  "09-07": "Independência", "10-12": "Nossa Senhora Aparecida", "11-02": "Finados",
+                  "11-15": "Proclamação da República", "11-20": "Consciência Negra", "12-25": "Natal"}
+FERIADOS_EXTRAS_MAX = 30
+
+
+def _pascoa(ano):
+    """Domingo de Páscoa (algoritmo de Meeus/Jones/Butcher)."""
+    a, b, c = ano % 19, ano // 100, ano % 100
+    d, e = divmod(b, 4)
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    mes, dia = divmod(h + l - 7 * m + 114, 31)
+    return datetime.date(ano, mes, dia + 1)
+
+
+def feriados_extras():
+    return [str(x) for x in (config.get("horario") or {}).get("feriados") or []]
+
+
+def feriado(data):
+    """Nome do feriado nessa data (datetime.date), ou None."""
+    md = data.strftime("%m-%d")
+    if md in FERIADOS_FIXOS:
+        return FERIADOS_FIXOS[md]
+    p = _pascoa(data.year)
+    moveis = {p - datetime.timedelta(days=48): "Carnaval", p - datetime.timedelta(days=47): "Carnaval",
+              p - datetime.timedelta(days=2): "Sexta-feira Santa", p + datetime.timedelta(days=60): "Corpus Christi"}
+    if data in moveis:
+        return moveis[data]
+    extras = feriados_extras()
+    if md in extras or data.isoformat() in extras:
+        return "Feriado local"
+    return None
+
+
+def dia_de_envio(data, dias=None):
+    """Dia da semana marcado em Horário de envio e que não é feriado."""
+    return data.weekday() in (dias if dias is not None else regras_horario()[2]) and not feriado(data)
+
+
+def proximos_feriados(n=3, agora=None):
+    hoje = datetime.date.fromtimestamp(agora or time.time())
+    out = []
+    for i in range(0, 400):
+        d = hoje + datetime.timedelta(days=i)
+        f = feriado(d)
+        if f:
+            out.append({"dia": d.isoformat(), "nome": f})
+            if len(out) >= n:
+                break
+    return out
+
+
 def validar_horario(d):
-    """({inicio, fim, dias}, None) ou (None, erro) para o PUT /api/horario."""
+    """({inicio, fim, dias, feriados}, None) ou (None, erro) para o PUT /api/horario."""
     try:
         ini, fim = int(d.get("inicio")), int(d.get("fim"))
         dias = sorted({int(x) for x in d.get("dias") or []})
@@ -1277,14 +1337,40 @@ def validar_horario(d):
         return None, "O início precisa ser antes do fim, entre 0h e 24h."
     if not dias or any(not 0 <= x <= 6 for x in dias):
         return None, "Escolha pelo menos um dia da semana."
-    return {"inicio": ini, "fim": fim, "dias": dias}, None
+    bruto = d.get("feriados", feriados_extras())
+    if isinstance(bruto, str):
+        bruto = re.split(r"[\s,;]+", bruto)
+    feriados = []
+    for x in bruto or []:
+        x = str(x).strip()
+        if not x:
+            continue
+        m = re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{4}))?", x)   # aceita DD/MM e DD/MM/AAAA
+        if m:
+            x = (f"{m.group(3)}-" if m.group(3) else "") + f"{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+        try:
+            datetime.date.fromisoformat(x if len(x) == 10 else f"2024-{x}")   # 2024: aceita 29/02
+        except ValueError:
+            return None, f"Feriado inválido: {x}. Use DD/MM (todo ano) ou DD/MM/AAAA."
+        if x not in feriados:
+            feriados.append(x)
+    if len(feriados) > FERIADOS_EXTRAS_MAX:
+        return None, f"Cadastre no máximo {FERIADOS_EXTRAS_MAX} feriados locais."
+    return {"inicio": ini, "fim": fim, "dias": dias, "feriados": sorted(feriados)}, None
 
 
 def fora_horario(agora=None):
     """Motivo em texto se agora está fora do horário comercial; None se está dentro."""
     ini, fim, dias = regras_horario()
     lt = time.localtime(agora or time.time())
-    proximo = next(DIAS_EXTENSO[(lt.tm_wday + i) % 7] for i in range(1, 8) if (lt.tm_wday + i) % 7 in dias)
+    hoje = datetime.date(lt.tm_year, lt.tm_mon, lt.tm_mday)
+    prox = next((hoje + datetime.timedelta(days=i) for i in range(1, 30)
+                 if dia_de_envio(hoje + datetime.timedelta(days=i), dias)), hoje + datetime.timedelta(days=1))
+    proximo = DIAS_EXTENSO[prox.weekday()] + ("" if (prox - hoje).days < 7 else f" ({prox.day:02d}/{prox.month:02d})")
+    nome = feriado(hoje)
+    if nome and lt.tm_wday in dias:
+        return (f"Hoje é feriado ({nome}). Mensagem de prospecção em feriado responde menos e incomoda mais: "
+                f"o melhor é deixar para {proximo}, a partir das {ini}h.")
     if lt.tm_wday not in dias:
         return (f"Hoje é {DIAS_EXTENSO[lt.tm_wday]}, fora dos seus dias de envio. Mensagem de prospecção fora do horário "
                 f"comercial responde menos e incomoda mais: o melhor é deixar para {proximo}, a partir das {ini}h.")
@@ -1327,7 +1413,7 @@ def prazo_followup(enviado_em, agora=None):
     if fim <= agora:
         return {"vence_dia": ultimo.isoformat(), "vence_em": 0, "uteis": 0, "urgente": True}
     dias_envio = regras_horario()[2]
-    uteis = sum(1 for i in range((ultimo - dia).days + 1) if (dia + datetime.timedelta(days=i)).weekday() in dias_envio)
+    uteis = sum(1 for i in range((ultimo - dia).days + 1) if dia_de_envio(dia + datetime.timedelta(days=i), dias_envio))
     return {"vence_dia": ultimo.isoformat(), "vence_em": (ultimo - dia).days, "uteis": uteis,
             "urgente": uteis <= FOLLOWUP_ALERTA}
 
