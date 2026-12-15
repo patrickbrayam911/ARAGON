@@ -137,6 +137,7 @@ textarea.in{resize:vertical}
 .s-contatado{background:var(--blue-soft);color:var(--blue)}
 .s-respondeu{background:var(--yellow-soft);color:var(--warn)}
 .s-reuniao{background:var(--violet-soft);color:var(--violet)}
+.s-proposta{background:rgba(14,159,191,.13);color:#0e9fbf}
 .s-fechado{background:var(--green-soft);color:var(--green)}
 .s-descartado{background:var(--err-soft);color:var(--err)}
 .e-rodando{background:var(--blue-soft);color:var(--blue)} .e-na_fila{background:var(--warn-soft);color:var(--warn)}
@@ -421,9 +422,9 @@ const I = {
 };
 const ic = (n, cls="i") => `<svg class="${cls}" viewBox="0 0 24 24">${I[n]}</svg>`;
 
-const STATUS = [["novo","Novo"],["contatado","Contatado"],["respondeu","Respondeu"],["reuniao","Reunião marcada"],["fechado","Fechou negócio"],["descartado","Descartado"]];
+const STATUS = [["novo","Novo"],["contatado","Contatado"],["respondeu","Respondeu"],["reuniao","Reunião marcada"],["proposta","Proposta enviada"],["fechado","Fechou negócio"],["descartado","Descartado"]];
 const NOME_ST = Object.fromEntries(STATUS);
-const COR_ST = {novo:"var(--muted)",contatado:"var(--blue)",respondeu:"var(--warn)",reuniao:"var(--violet)",fechado:"var(--green)",descartado:"var(--err)"};
+const COR_ST = {novo:"var(--muted)",contatado:"var(--blue)",respondeu:"var(--warn)",reuniao:"var(--violet)",proposta:"#0e9fbf",fechado:"var(--green)",descartado:"var(--err)"};
 const pillSt = s => `<span class="pill s-${s}">${NOME_ST[s]||s}</span>`;
 const TAM = {rapida:["Rápida","~20","2 min"], padrao:["Padrão","60–120","5–10 min"], completa:["Completa","até 120","10–15 min"], cidade:["Cidade inteira","200–600","30–60 min"]};
 const ESTADO = {na_fila:"Na fila", rodando:"Rodando", concluida:"Concluída", erro:"Erro", cancelada:"Cancelada"};
@@ -503,7 +504,7 @@ VIEWS.inicio = async () => {
   }
   const st = d.por_status, trab = d.total - st.novo, F = primeira ? "fade" : "";
   const kpi = (lab, n, sub, icn, cor, bg) => `<div class="card kpi"><div class="ico" style="background:${bg};color:${cor}">${ic(icn)}</div><div class="l">${lab}</div><div class="n num">${n}</div><div class="s">${sub}</div></div>`;
-  const etapas = ["contatado","respondeu","reuniao","fechado"];
+  const etapas = ["contatado","respondeu","reuniao","proposta","fechado"];
   const acum = s => etapas.slice(etapas.indexOf(s)).reduce((a,k)=>a+st[k],0); // quantos chegaram pelo menos até esta etapa
   const hb = arr => arr.length ? `<div class="hb">${arr.map(([k,n])=>`<div class="hb-r"><div><div class="lab"><span>${esc(k)}</span></div><div class="bar"><i style="width:${n/arr[0][1]*100}%"></i></div></div><div class="num sm" style="text-align:right">${fN(n)}</div></div>`).join("")}</div>` : `<div class="muted sm">Sem dados.</div>`;
   const icEv = {whatsapp:"wa",status:"flag",nota:"note",ligacao:"phone",email:"mail",resposta:"msg"};
@@ -511,7 +512,7 @@ VIEWS.inicio = async () => {
     <div class="grid g4 ${F}">
       ${kpi("Leads na base", fN(d.total), `+${fN(d.novos_semana)} nesta semana`, "users", "var(--accent)", "var(--accent-soft)")}
       ${kpi("Com WhatsApp", fN(d.com_whatsapp), `${fPct(d.com_whatsapp,d.total)} da base`, "wa", "var(--wa)", "var(--green-soft)")}
-      ${kpi("Em negociação", fN(st.contatado+st.respondeu+st.reuniao), `${fN(d.contatos_semana)} contatos nesta semana`, "trend", "var(--warn)", "var(--yellow-soft)")}
+      ${kpi("Em negociação", fN(st.contatado+st.respondeu+st.reuniao+(st.proposta||0)), `${fN(d.contatos_semana)} contatos nesta semana`, "trend", "var(--warn)", "var(--yellow-soft)")}
       ${kpi("Negócios fechados", fN(st.fechado), `conversão de ${fPct(st.fechado, trab)} dos trabalhados`, "check", "var(--green)", "var(--green-soft)")}
     </div>
     <div class="grid g-main" style="margin-top:16px">
@@ -906,6 +907,14 @@ function desenhaLead(){
       </div>
       <div class="sec-t">Etapa do funil</div>
       <div class="stsel" id="stsel">${STATUS.map(([v,n])=>`<button data-st="${v}" class="${l.status===v?"on s-"+v:""}">${n}</button>`).join("")}</div>
+      ${["respondeu","reuniao","proposta"].includes(l.status)||l.proposta?`<div class="sec-t">Proposta</div>
+      ${l.proposta?`<div class="sm" style="margin-bottom:8px"><b>${fR(l.proposta.valor)}</b>${l.proposta.descricao?` · ${esc(l.proposta.descricao)}`:""} <span class="muted">· enviada em ${l.proposta.enviada_em.split("-").reverse().join("/")}</span></div>`:""}
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <input class="in num" id="ppValor" placeholder="Valor, ex.: 1.200,00" style="width:150px" aria-label="Valor da proposta" value="${l.proposta?esc((l.proposta.valor/100).toLocaleString("pt-BR",{minimumFractionDigits:2})):""}">
+        <input class="in" id="ppDesc" maxlength="200" placeholder="O que foi proposto, ex.: Site Profissional" style="flex:1;min-width:160px" aria-label="Descrição da proposta" value="${esc(l.proposta?.descricao||"")}">
+        <button class="btn sm pri" id="ppSalva">${ic("check")}${l.proposta?"Atualizar":"Registrar proposta enviada"}</button>${l.proposta?`<button class="btn sm" id="ppTira">Remover</button>`:""}
+      </div>
+      <div class="hint">Registrar leva o lead para "Proposta enviada". Sem resposta em 3 dias, ele aparece no Início para você pedir retorno.</div>`:""}
       ${l.status!=="descartado"?`<div class="sec-t">Retomar a conversa em</div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <input class="in" type="date" id="rtDia" value="${esc(l.retorno||"")}" style="width:170px" aria-label="Data do retorno">
@@ -953,6 +962,13 @@ function desenhaLead(){
   };
   $("#rtSalva") && ($("#rtSalva").onclick = () => $("#rtDia").value ? salvaRetorno($("#rtDia").value) : toast("Escolha a data do retorno"));
   $("#rtLimpa") && ($("#rtLimpa").onclick = () => salvaRetorno(""));
+  const salvaProposta = async p => {
+    try{ leadAberto = await api(`/api/leads/${encodeURIComponent(l.id)}`,{method:"PATCH",body:{proposta:p}});
+      upsertLead(leadAberto); toast(p ? "Proposta registrada" : "Proposta removida"); desenhaLead(); carregaResumo(); }
+    catch(err){ toast(err.message); }
+  };
+  $("#ppSalva") && ($("#ppSalva").onclick = () => salvaProposta({valor:$("#ppValor").value, descricao:$("#ppDesc").value, enviada_em:l.proposta?.enviada_em}));
+  $("#ppTira") && ($("#ppTira").onclick = () => salvaProposta(null));
   $("#cvVer") && ($("#cvVer").onclick = () => verConversa(l));
   desenhaProjetos(l);
   $("#bqBtn") && ($("#bqBtn").onclick = () => {
@@ -1255,6 +1271,7 @@ function hojeHtml(){
     <div class="sts" style="margin-bottom:${r.afazer.length?14:0}px">
       ${n(r.enviados_hoje, `Enviados (de ${r.limite})`)}${n(r.respostas_hoje, "Respostas hoje")}${r.para_tratar?`<a href="#" class="st" data-ir-tratar title="Ver as respostas"><div class="xs muted">Para tratar ↑</div><div class="v num">${fN(r.para_tratar)}</div></a>`:n(0, "Para tratar")}${n(r.rascunhos_pendentes, "Rascunhos")}${n(r.followups_prontos, "Follow-ups prontos")}${r.followups_vencendo?n(r.followups_vencendo, "Follow-ups perto do prazo"):""}${n(r.novos_leads_hoje, "Leads novos hoje")}
     </div>
+    ${r.propostas?.n?`<div class="sm" style="margin-bottom:10px">${ic("flag")} <b>${fR(r.propostas.total)}</b> em ${fN(r.propostas.n)} proposta${r.propostas.n>1?"s":""} aberta${r.propostas.n>1?"s":""} <a href="#/funil" class="xs">ver no funil →</a></div>`:""}
     ${r.followups_perdidos_semana?`<div class="xs muted" style="margin-bottom:10px">${fN(r.followups_perdidos_semana)} follow-up${r.followups_perdidos_semana>1?"s perderam":" perdeu"} o prazo de 14 dias nesta semana sem ser enviado.</div>`:""}
     ${r.afazer.length?`<div class="sm"><b>O que fazer agora</b><ol class="afazer">${r.afazer.map(a=>`<li>${esc(a)}</li>`).join("")}</ol></div>`:`<div class="muted sm">Nada pendente por agora.</div>`}
   </div></div>`;
@@ -1289,7 +1306,7 @@ async function desenhaTratar(){
         <div class="row" style="gap:6px;flex-wrap:wrap">
           ${parar?`<button class="btn sm danger" data-bloq="${esc(x.lead_id)}">${ic("x")}Bloquear número</button>`:""}
           ${!parar&&l.whatsapp?`<a class="btn sm" href="https://wa.me/${esc(l.whatsapp)}" target="_blank" rel="noopener">${ic("wa")}Responder no WhatsApp</a>`:""}
-          ${!parar&&!["ja_tem","recusa"].includes(x.classe)&&!["reuniao","fechado"].includes(x.status)?`<button class="btn sm" data-tr="${esc(x.lead_id)}" data-st="reuniao">Marcar Reunião</button>`:""}
+          ${!parar&&!["ja_tem","recusa"].includes(x.classe)&&!["reuniao","proposta","fechado"].includes(x.status)?`<button class="btn sm" data-tr="${esc(x.lead_id)}" data-st="reuniao">Marcar Reunião</button>`:""}
           ${["ja_tem","recusa"].includes(x.classe)?`<button class="btn sm danger" data-tr="${esc(x.lead_id)}" data-st="descartado">Descartar</button>`:""}
           <button class="btn sm" data-ficha="${esc(x.lead_id)}">Abrir ficha</button>
           ${parar?`<button class="btn sm ghost" data-ok="${esc(x.lead_id)}" data-forcar="1" title="Use só se a resposta não for um pedido para parar">Não é pedido para parar</button>`

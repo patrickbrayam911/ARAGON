@@ -39,7 +39,7 @@ NICHOS = {
                                              "Beleza da Lagoa", "Espaço Glamour", "Salão Raiz", "Studio Brilho",
                                              "Salão Flor de Lis", "Cabelos & Cia", "Espaço Leveza", "Salão Encanto"]),
 }
-STATUS = ["novo"] * 26 + ["contatado"] * 12 + ["respondeu"] * 5 + ["reuniao"] * 3 + ["fechado"] * 2 + ["descartado"] * 2
+STATUS = ["novo"] * 26 + ["contatado"] * 12 + ["respondeu"] * 5 + ["reuniao"] * 2 + ["proposta"] * 2 + ["fechado"] * 2 + ["descartado"] * 2
 
 
 def slug(t):
@@ -92,6 +92,9 @@ def gerar():
                 l["historico"].append({"t": env, "tipo": "whatsapp", "txt": "Mensagem enviada pela fila"})
                 l["ultimo_contato"] = env
                 l["atualizado_em"] = env
+            if st == "proposta":
+                dia = time.strftime("%Y-%m-%d", time.localtime(agora - rnd.randint(1, 5) * DIA))
+                l["proposta"] = {"valor": rnd.choice([60000, 120000, 250000]), "descricao": "Site profissional", "enviada_em": dia}
             leads[lid] = l
             ids.append(lid)
         buscas.append({"id": bid, "criado_em": criado, "estado": "concluida", "etapa": "Concluída",

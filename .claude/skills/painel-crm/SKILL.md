@@ -42,7 +42,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/conversas/sem-numero` | Conversas em que o WhatsApp não informou o telefone e que não estão ligadas a nenhum lead, com `jid` e `previa` |
 | `POST /api/leads/{id}/conversa` | `{"chat_lid": "...@lid"}` liga essa conversa ao lead (`""` desliga). Só com confirmação do usuário |
 | `POST /api/leads` | `{"nome", "whatsapp", "categoria"?, "cidade"?, "uf"?, "bairro"?, "obs"?}` cadastra um lead à mão |
-| `PATCH /api/leads/{id}` | `{"status": "...", "obs": "..."}` (qualquer um dos dois). `{"retorno": "AAAA-MM-DD", "retorno_nota": "..."}` marca o dia de retomar a conversa (`""` desmarca) |
+| `PATCH /api/leads/{id}` | `{"status": "...", "obs": "..."}` (qualquer um dos dois). `{"retorno": "AAAA-MM-DD", "retorno_nota": "..."}` marca o dia de retomar a conversa (`""` desmarca). `{"proposta": {"valor": "1.200,00", "descricao": "..."}}` registra a proposta enviada e leva o lead para `proposta` (`null` remove). Só com o valor que o usuário informar |
 | `POST /api/leads/{id}/evento` | `{"tipo": "whatsapp\|ligacao\|email\|nota", "txt": "..."}` |
 | `POST /api/leads/lote` | `{"ids": [...], "status": "..."}` muda o status de vários |
 | `GET /api/config` | Modelos de mensagem (`templates`), `padrao`, `auto_contatado` |
@@ -67,13 +67,13 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/envio` | Limite do dia, enviados hoje, restante, espera, `horario` (`inicio`, `fim`, `dias` 0 = segunda) e `fora_horario` (texto se agora está fora do horário de envio; `null` dentro) |
 | `PUT /api/horario` | `{"inicio", "fim", "dias", "feriados"?}` muda o horário de envio; `feriados` são os locais ("DD/MM" ou "DD/MM/AAAA"), os nacionais já contam. Só com pedido do usuário |
 | `POST /api/bloqueados` | `{"lead_id", "motivo"}` bloqueia o número de quem pediu para parar |
-| `GET /api/resumo` | Resumo do dia: enviados, respostas, para tratar, rascunhos, follow-ups prontos, leads disponíveis, `retornos` (conversas combinadas para hoje ou atrasadas) e `afazer` (lista do que fazer agora) |
+| `GET /api/resumo` | Resumo do dia: enviados, respostas, para tratar, rascunhos, follow-ups prontos, leads disponíveis, `retornos` (conversas combinadas para hoje ou atrasadas), `propostas` (`n`, `total` em centavos e `paradas`: sem resposta há 3+ dias) e `afazer` (lista do que fazer agora) |
 | `GET /api/respostas` | Respostas a tratar com `classe` sugerida (`parar`, `recusa`, `reuniao`, `ja_tem`, `interesse`, `duvida`, `outro`), lida de todas as mensagens do lead desde o nosso último contato, `acao` e `dica` |
 | `POST /api/leads/{id}/tratada` | `{"nota"?}` "Já tratei": tira a última resposta da lista sem mudar o funil (volta se o lead mandar outra). Só com aprovação do usuário |
 | `GET /api/agendas`, `POST /api/agendas` | Buscas que se repetem: mesmo corpo de `POST /api/buscas` mais `dias` (0 = segunda … 6 = domingo) e `hora` (`HH:MM`) |
 | `PATCH /api/agendas/{id}`, `DELETE /api/agendas/{id}` | `{"ativo": false}` pausa; DELETE apaga a agenda (as buscas já feitas ficam) |
 
-Status válidos do funil: `novo`, `contatado`, `respondeu`, `reuniao`, `fechado`, `descartado`.
+Status válidos do funil: `novo`, `contatado`, `respondeu`, `reuniao`, `proposta`, `fechado`, `descartado`.
 
 ### Campos de um lead
 

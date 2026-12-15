@@ -59,9 +59,9 @@ TAMANHOS = {  # depth, grid, max_time (s)
     "completa": {"depth": 10, "grid": 0, "max_time": 1200},
     "cidade":   {"depth": 5,  "grid": 3, "max_time": 900},
 }
-STATUS_LEAD = ["novo", "contatado", "respondeu", "reuniao", "fechado", "descartado"]
-NOME_STATUS = {"novo": "Novo", "contatado": "Contatado", "respondeu": "Respondeu",
-               "reuniao": "Reunião marcada", "fechado": "Fechou negócio", "descartado": "Descartado"}
+STATUS_LEAD = ["novo", "contatado", "respondeu", "reuniao", "proposta", "fechado", "descartado"]
+NOME_STATUS = {"novo": "Novo", "contatado": "Contatado", "respondeu": "Respondeu", "reuniao": "Reunião marcada",
+               "proposta": "Proposta enviada", "fechado": "Fechou negócio", "descartado": "Descartado"}
 # campos que vêm do Google/site e podem ser atualizados quando o lead aparece de novo numa busca
 CAMPOS_CONTATO = ("nome", "categoria", "telefone", "tel_digitos", "tel_tipo", "whatsapp", "whatsapp_origem",
                   "email", "site", "instagram", "facebook", "linkedin", "endereco", "bairro", "cidade", "uf",
@@ -1768,7 +1768,7 @@ RASC_MAX_PENDENTES = 200
 RASC_GUARDAR = 30 * 86400      # rascunhos já resolvidos somem depois de 30 dias
 TIPOS_RASC = ("primeiro", "followup", "resposta")   # resposta: continuar uma conversa já aberta
 TIPOS_GERAR = ("primeiro", "followup")               # candidatos e geração por modelo
-STATUS_CONVERSA = ("novo", "contatado", "respondeu", "reuniao", "fechado")   # quem pode receber uma resposta (cliente incluso)
+STATUS_CONVERSA = ("novo", "contatado", "respondeu", "reuniao", "proposta", "fechado")   # quem pode receber uma resposta (cliente incluso)
 
 
 # ── Pontuação do lead (0 a 100) ─────────────────────────────────────────────────
@@ -2268,7 +2268,7 @@ def respostas_para_tratar():
             if not l or lead_bloqueado(l):
                 continue
             # Reunião e cliente (Fechado) só entram quando a conversa segue pelo painel (rascunho de resposta)
-            if l["status"] not in ("contatado", "respondeu") and not (l["status"] in ("reuniao", "fechado") and r["dono"] in em_conversa):
+            if l["status"] not in ("contatado", "respondeu", "proposta") and not (l["status"] in ("reuniao", "fechado") and r["dono"] in em_conversa):
                 continue
             if (l.get("resposta_tratada") or 0) >= r["t"]:   # o usuário marcou "Já tratei"
                 continue
@@ -2601,6 +2601,53 @@ def marcar_retorno(l, data, nota=""):
     return None
 
 
+# ── Proposta enviada ────────────────────────────────────────────────────────────
+# O que foi proposto (valor e descrição) e quando. Registrar a proposta leva o lead para a etapa
+# "Proposta enviada"; quem está nela há PROPOSTA_DIAS dias sem responder entra no "O que fazer agora".
+PROPOSTA_DIAS = 3
+
+
+def registrar_proposta(l, p):
+    """{"valor": "1.200,00", "descricao": "...", "enviada_em"?: data} registra; None ou {} apaga. Erro ou None."""
+    if not p:
+        if l.pop("proposta", None):
+            registrar(l, "nota", "Proposta removida")
+        return None
+    if not isinstance(p, dict):
+        return "Proposta inválida."
+    valor = _centavos(p.get("valor"))
+    if not valor:
+        return "Informe o valor da proposta (ex.: 1.200,00)."
+    dia, erro = _data(p.get("enviada_em") or _hoje(), "enviada_em")
+    if erro:
+        return erro
+    desc = str(p.get("descricao") or "").strip()[:200]
+    l["proposta"] = {"valor": valor, "descricao": desc, "enviada_em": dia}
+    registrar(l, "nota", f"Proposta enviada em {_dm(dia)}: " + (f"{desc} " if desc else "") + f"({fmt_reais(valor)})")
+    if l["status"] in ("novo", "contatado", "respondeu", "reuniao"):
+        l["status"] = "proposta"
+        registrar(l, "status", f"Status: {NOME_STATUS['proposta']}")
+    return None
+
+
+def propostas_abertas(agora=None):
+    """Leads em "Proposta enviada": total em centavos e quem está sem retorno há PROPOSTA_DIAS dias ou mais."""
+    hoje = datetime.date.fromtimestamp(agora or time.time())
+    with lock:
+        ls = [l for l in leads.values() if l["status"] == "proposta"]
+        total = sum((l.get("proposta") or {}).get("valor", 0) for l in ls)
+        paradas = []
+        for l in ls:
+            p = l.get("proposta") or {}
+            if not p.get("enviada_em") or l.get("retorno"):   # com retorno marcado, o lembrete é o do retorno
+                continue
+            dias = (hoje - datetime.date.fromisoformat(p["enviada_em"])).days
+            ultima = max([r["t"] for r in respostas_lead(l["id"]) if not r["auto"]] or [0])
+            if dias >= PROPOSTA_DIAS and ultima < time.mktime(datetime.date.fromisoformat(p["enviada_em"]).timetuple()):
+                paradas.append({"lead_id": l["id"], "nome": l["nome"], "dias": dias, "valor": p.get("valor", 0)})
+    return {"n": len(ls), "total": total, "paradas": sorted(paradas, key=lambda x: -x["dias"])}
+
+
 def retornos_do_dia(agora=None):
     """Leads com retorno marcado para hoje ou antes (os atrasados primeiro)."""
     hoje = datetime.date.fromtimestamp(agora or time.time()).isoformat()
@@ -2636,6 +2683,12 @@ def resumo_dia(agora=None):
     parar = [x for x in tratar if x["classe"] == "parar"]
     if parar:
         afazer.append(f"Bloquear {len(parar)} {'número que pediu' if len(parar) == 1 else 'números que pediram'} para parar (aba Mensagens).")
+    props = propostas_abertas(agora)
+    if props["paradas"]:
+        pp = props["paradas"]
+        afazer.append(f"Pedir retorno de {len(pp)} proposta{'s' if len(pp) > 1 else ''} sem resposta há {PROPOSTA_DIAS}+ dias: "
+                      + ", ".join(f"{x['nome']} ({fmt_reais(x['valor'])}, {x['dias']} dias)" for x in pp[:3])
+                      + ("…" if len(pp) > 3 else "") + ".")
     retornos = retornos_do_dia(agora)
     if retornos:
         afazer.append(f"Retomar {len(retornos)} conversa{'s' if len(retornos) > 1 else ''} combinada{'s' if len(retornos) > 1 else ''} para hoje: "
@@ -2682,7 +2735,8 @@ def resumo_dia(agora=None):
             "followups_perdidos_semana": fu["perdidos_semana"], "leads_disponiveis": n_cand, "buscas_hoje": len(b_hoje),
             "novos_leads_hoje": novos_hoje, "buscas_ativas": ativas, "reunioes": reunioes[:10],
             "a_receber": cli["totais"]["a_receber"], "atrasado": cli["totais"]["atrasado"],
-            "retornos": retornos[:10], "afazer": afazer}
+            "retornos": retornos[:10], "propostas": {"n": props["n"], "total": props["total"], "paradas": props["paradas"][:10]},
+            "afazer": afazer}
 
 
 # ── Desempenho: taxa de resposta por tipo, modelo, categoria e cidade ────────────
@@ -3329,6 +3383,10 @@ class H(BaseHTTPRequestHandler):
                 l["atualizado_em"] = time.time()
             if "retorno" in d:
                 erro = marcar_retorno(l, d.get("retorno"), d.get("retorno_nota"))
+                if erro:
+                    return self._envia(400, {"erro": erro})
+            if "proposta" in d:
+                erro = registrar_proposta(l, d["proposta"])
                 if erro:
                     return self._envia(400, {"erro": erro})
         salvar_leads()

@@ -1109,6 +1109,24 @@ class RespostasEResumo(ServidorHTTP):
         self.req("PATCH", "/api/leads/B", {"retorno": hoje})
         self.assertEqual(self.req("PATCH", "/api/leads/B", {"retorno": ""})[1].get("retorno"), None)
 
+    def test_proposta_enviada(self):
+        srv.leads["A"]["status"] = "respondeu"
+        c, l = self.req("PATCH", "/api/leads/A", {"proposta": {"valor": "1.200,00", "descricao": "Site Profissional"}})
+        self.assertEqual((c, l["status"], l["proposta"]["valor"]), (200, "proposta", 120000))
+        self.assertEqual(self.req("PATCH", "/api/leads/A", {"proposta": {"valor": "zero"}})[0], 400)
+        r = self.req("GET", "/api/resumo")[1]
+        self.assertEqual((r["propostas"]["n"], r["propostas"]["total"], r["propostas"]["paradas"]), (1, 120000, []))
+        antiga = time.strftime("%Y-%m-%d", time.localtime(time.time() - 4 * 86400))
+        self.req("PATCH", "/api/leads/A", {"proposta": {"valor": 1200, "descricao": "Site", "enviada_em": antiga}})
+        r = self.req("GET", "/api/resumo")[1]
+        self.assertEqual([x["lead_id"] for x in r["propostas"]["paradas"]], ["A"])
+        self.assertTrue(any("Pedir retorno de 1 proposta" in a and "R$ 1.200,00" in a for a in r["afazer"]))
+        self.resposta("A", "Vou ver com meu sócio", status="proposta")             # respondeu depois da proposta
+        r = self.req("GET", "/api/resumo")[1]
+        self.assertEqual(r["propostas"]["paradas"], [])
+        self.assertIn("A", [x["lead_id"] for x in self.req("GET", "/api/respostas", navegador=False)[1]])
+        self.assertEqual(self.req("PATCH", "/api/leads/A", {"proposta": None})[1].get("proposta"), None)
+
     def test_le_todas_as_mensagens_desde_o_envio(self):
         self.resposta("A", "nao quero")
         srv.mensagens["MA"]["respostas"].append({"id": "R2", "t": time.time() - 30, "texto": "por favor"})

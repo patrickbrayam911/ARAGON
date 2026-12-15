@@ -21,7 +21,7 @@ Este manual é para quem vai usar o ARAGON no dia a dia: encontrar empresas, esc
 O ARAGON roda no seu computador e junta três coisas:
 
 - **Busca no Google Maps:** você diz o tipo de negócio e a cidade ("barbearias em Joinville"), e ele traz nome, telefone, WhatsApp, site, nota e avaliações de cada empresa.
-- **CRM:** cada empresa vira um lead, com status (Novo, Contatado, Respondeu, Reunião, Fechado, Descartado), histórico e anotações.
+- **CRM:** cada empresa vira um lead, com status (Novo, Contatado, Respondeu, Reunião, Proposta enviada, Fechado, Descartado), histórico e anotações.
 - **WhatsApp com aprovação:** o painel prepara as mensagens e você aprova uma por uma. Nenhuma mensagem sai sozinha.
 
 Tudo fica no seu computador, na pasta `painel/dados/`. Nada vai para a nuvem.
@@ -73,7 +73,7 @@ Faça isto uma vez, com calma. São 10 minutos que evitam o número ser banido.
 1. **Abra o Início.** O cartão **Hoje** mostra quantas mensagens já saíram, quantas respostas chegaram e a lista **O que fazer agora**, em ordem de prioridade. Siga a lista.
 2. **Trate as respostas** (quadro **Respostas para tratar**, no topo do Início; o número vermelho no menu é quantas estão lá):
    - **Pediu para parar:** aparece primeiro, em vermelho. Clique em **Bloquear número** (e confirme) no mesmo dia. O número nunca mais recebe mensagem, mesmo que volte numa busca nova. É obrigação pela LGPD.
-   - **As outras respostas** vêm com uma sugestão (Interessado, Quer conversar, Pergunta, Já tem fornecedor). Clique em **Responder no WhatsApp** para continuar a conversa no seu celular. Quando marcar uma conversa, clique em **Marcar Reunião**. A sugestão é automática e pode errar: leia a resposta antes de decidir.
+   - **As outras respostas** vêm com uma sugestão (Interessado, Quer conversar, Pergunta, Já tem fornecedor, Sem interesse). Clique em **Responder no WhatsApp** para continuar a conversa no seu celular. Quando marcar uma conversa, clique em **Marcar Reunião**. A sugestão é automática e pode errar: leia a resposta antes de decidir.
    - **Nada a fazer** ("obrigado", figurinha, despedida): clique em **Marcar como lida** (pode deixar uma nota, como "só se despediu"). Sai da lista sem mudar a etapa do lead e volta se a pessoa escrever de novo. Com várias, use **Marcar todas como lidas**.
    - **Envio incerto:** se aparecer o aviso, confira no WhatsApp se a mensagem saiu e marque **Saiu** ou **Não saiu**.
 
