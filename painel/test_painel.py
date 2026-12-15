@@ -42,6 +42,8 @@ class Base(unittest.TestCase):
             self.chamadas.append((path, body))
             if path.startswith("/instance/connectionState"):
                 return {"instance": {"state": "open"}}
+            if path.startswith("/chat/whatsappNumbers"):   # números terminados em 0 não têm WhatsApp
+                return [{"number": x, "exists": not x.endswith("0"), "jid": f"{x}@s.whatsapp.net"} for x in body["numbers"]]
             if path.startswith("/message/sendText"):
                 return envio(body) if envio else {"key": {"id": f"K{len(self.chamadas)}"}, "status": "PENDING"}
             w = (body or {}).get("where")
@@ -283,6 +285,26 @@ class LimiteDiario(ServidorHTTP):
         self.assertIn("mesmo do lead", erro)
         self.assertNotIn("B", [x["id"] for x in srv.candidatos("primeiro", 50)])
         self.assertIsNone(srv.criar_rascunho("B", "Respondendo", "resposta")[1])   # conversa segue livre
+
+    def test_confere_whatsapp(self):
+        srv.leads["B"].update(whatsapp="5548991110000")                         # não tem WhatsApp
+        srv.leads["C"].update(whatsapp="", tel_digitos="554833331111", tel_tipo="fixo")   # fixo com WhatsApp Business
+        srv.leads["D"].update(whatsapp="", tel_digitos="554833330000", tel_tipo="fixo")   # fixo sem WhatsApp
+        self.assertEqual(self.req("GET", "/api/whatsapp/conferir", navegador=False)[1]["pendentes"], 5)
+        c, r = self.req("POST", "/api/whatsapp/conferir", {}, navegador=False)
+        self.assertEqual((c, r["conferidos"], r["sem_whatsapp"], r["recuperados"], r["pendentes"]), (200, 5, 1, 1, 0))
+        self.assertEqual((srv.leads["C"]["whatsapp"], srv.leads["C"]["whatsapp_origem"]), ("554833331111", "verificado"))
+        self.assertEqual(srv.leads["D"]["whatsapp"], "")
+        _, erro = srv.criar_rascunho("B", "Oi B", "primeiro")
+        self.assertIn("não tem WhatsApp", erro)
+        ids = [x["id"] for x in srv.candidatos("primeiro", 50)]
+        self.assertIn("C", ids); self.assertNotIn("B", ids)
+        srv.leads["B"]["whatsapp"] = "5548991119999"                           # corrigiu o número: vale de novo
+        self.assertIsNone(srv.pode_rascunho(srv.leads["B"], "primeiro"))
+        # rascunho criado pela API confere antes, sem chamada extra para quem já foi conferido
+        c, r = self.req("POST", "/api/rascunhos", {"itens": [{"lead_id": "E", "texto": "Oi E"}]}, navegador=False)
+        self.assertEqual(c, 200)
+        self.assertTrue(srv.leads["E"]["wa_check"]["existe"])
 
     def test_resposta_fora_do_limite(self):
         self.req("PUT", "/api/envio", {"limite": 1, "intervalo": 60})

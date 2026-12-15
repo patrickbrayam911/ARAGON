@@ -823,6 +823,101 @@ def evolution_estado():
         return {"conectado": False, "estado": "indisponível", "erro": str(e)}
 
 
+# ── Conferir se o número tem WhatsApp ───────────────────────────────────────────
+# Mensagem para número sem WhatsApp não chega e pesa contra o número que envia. A Evolution
+# pergunta ao WhatsApp (sem mandar nada) e o painel guarda em lead["wa_check"]. Telefone fixo
+# sem WhatsApp cadastrado também é conferido: muita empresa usa WhatsApp Business no fixo.
+WA_VALIDADE = 60 * 86400          # confere de novo depois de 60 dias
+WA_LOTE_MAX = 50                  # números por consulta (lotes pequenos, sem varrer a base inteira)
+
+
+def numero_para_checar(l):
+    """O número que vale conferir: o WhatsApp, ou o telefone quando ainda não há WhatsApp."""
+    for campo in ("whatsapp", "tel_digitos"):
+        d = re.sub(r"\D", "", str(l.get(campo) or ""))
+        if 12 <= len(d) <= 13 and d.startswith("55"):
+            return d
+    return ""
+
+
+def precisa_checar_wa(l, agora=None):
+    num = numero_para_checar(l)
+    w = l.get("wa_check") or {}
+    return bool(num) and l.get("status") in ("novo", "contatado") and not lead_bloqueado(l) and not l.get("fechado") \
+        and (w.get("numero") != num or (agora or time.time()) - w.get("t", 0) > WA_VALIDADE)
+
+
+def sem_whatsapp(l):
+    """True se a última conferência diz que o WhatsApp do lead não existe."""
+    w = l.get("wa_check") or {}
+    return w.get("existe") is False and w.get("numero") == re.sub(r"\D", "", str(l.get("whatsapp") or ""))
+
+
+def checar_numeros(numeros):
+    """{número: True/False} perguntando à Evolution. Erro de conexão sobe como RuntimeError."""
+    inst = urllib.parse.quote(os.environ.get("EVOLUTION_INSTANCE", "aragon"))
+    out = {}
+    for i in range(0, len(numeros), WA_LOTE_MAX):
+        resp = evolution_request("POST", f"/chat/whatsappNumbers/{inst}", {"numbers": numeros[i:i + WA_LOTE_MAX]}, timeout=30)
+        for r in resp if isinstance(resp, list) else []:
+            num = re.sub(r"\D", "", str(r.get("number") or ""))
+            if num:
+                out[num] = bool(r.get("exists"))
+    return out
+
+
+def conferir_whatsapp(ids):
+    """Confere os leads dados (só os que precisam). Devolve contagens. Sobe RuntimeError sem a Evolution."""
+    agora = time.time()
+    with lock:
+        alvo = {lid: numero_para_checar(leads[lid]) for lid in ids if lid in leads and precisa_checar_wa(leads[lid], agora)}
+    if not alvo:
+        return {"conferidos": 0, "sem_whatsapp": 0, "recuperados": 0}
+    res = checar_numeros(sorted(set(alvo.values())))
+    sem, recup = 0, 0
+    with lock:
+        for lid, num in alvo.items():
+            l = leads.get(lid)
+            if not l or num not in res:
+                continue
+            existe = res[num]
+            l["wa_check"] = {"t": agora, "numero": num, "existe": existe}
+            if existe and not l.get("whatsapp"):
+                l["whatsapp"], l["whatsapp_origem"] = num, "verificado"
+                registrar(l, "nota", "WhatsApp encontrado no telefone (conferido pela Evolution)")
+                recup += 1
+            elif not existe and l.get("whatsapp") == num:
+                registrar(l, "nota", "Este número não tem WhatsApp (conferido pela Evolution)")
+                sem += 1
+    salvar_leads()
+    return {"conferidos": len(alvo), "sem_whatsapp": sem, "recuperados": recup}
+
+
+def conferir_antes(ids):
+    """Melhor esforço antes de criar rascunho: sem a Evolution, segue sem conferir."""
+    try:
+        conferir_whatsapp(ids)
+    except RuntimeError:
+        pass
+
+
+def conferir_lote(n=WA_LOTE_MAX):
+    """Confere até n leads em Novo ou Contatado ainda sem conferência, os de maior pontuação primeiro."""
+    if not evolution_estado().get("conectado"):
+        return 409, {"erro": "WhatsApp não conectado. Conecte pela fila de envio antes de conferir os números."}
+    with lock:
+        taxas = taxas_nicho()
+        ids = [l["id"] for l in sorted((l for l in leads.values() if precisa_checar_wa(l)),
+                                       key=lambda l: -score_lead(l, taxas))][:max(1, min(WA_LOTE_MAX, int(n or WA_LOTE_MAX)))]
+    try:
+        r = conferir_whatsapp(ids)
+    except RuntimeError as e:
+        return 502, {"erro": str(e)}
+    with lock:
+        r["pendentes"] = sum(1 for l in leads.values() if precisa_checar_wa(l))
+    return 200, r
+
+
 def evolution_conectar():
     instancia = os.environ.get("EVOLUTION_INSTANCE", "aragon")
     nome = urllib.parse.quote(instancia)
@@ -1912,6 +2007,8 @@ def pode_rascunho(l, tipo):
         return "Lead não encontrado."
     if lead_bloqueado(l):
         return MSG_BLOQUEADO
+    if tipo != "resposta" and sem_whatsapp(l):
+        return "Este número não tem WhatsApp (conferido em " + time.strftime("%d/%m", time.localtime(l["wa_check"]["t"])) + ")."
     if tipo != "resposta":
         outro = numero_em_uso(l, tipo == "followup")
         if outro:
@@ -2045,7 +2142,11 @@ def gerar_rascunhos(tipo="primeiro", n=10, cidade="", sem_site=False, com_site=F
     if not tpls:
         return [], [{"erro": "Nenhum modelo de " + ("follow-up" if tipo == "followup" else "primeiro contato") + " cadastrado."}]
     criados, erros = [], []
-    for i, c in enumerate(candidatos(tipo, n, cidade, sem_site, com_site)):
+    cands = candidatos(tipo, n + 10, cidade, sem_site, com_site)   # alguns podem cair na conferência do WhatsApp
+    conferir_antes([c["id"] for c in cands])
+    for i, c in enumerate(cands):
+        if len(criados) >= n:
+            break
         with lock:
             l = leads[c["id"]]
         opcoes = [t for t in tpls if tpl_serve(t, l)]
@@ -2865,6 +2966,9 @@ class H(BaseHTTPRequestHandler):
             return self._envia(200, evolution_estado())
         if path == "/api/mensagens":
             return self._envia(200, lista_mensagens())
+        if path == "/api/whatsapp/conferir":
+            with lock:
+                return self._envia(200, {"pendentes": sum(1 for l in leads.values() if precisa_checar_wa(l))})
         if path == "/api/sites/avaliar":
             with lock:
                 pend = sum(1 for l in leads.values() if precisa_avaliar(l))
@@ -3011,6 +3115,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/rascunhos":
             d = self._corpo()
             itens = d.get("itens") if isinstance(d.get("itens"), list) else [d]
+            conferir_antes([str(it.get("lead_id") or "") for it in itens[:100] if isinstance(it, dict) and it.get("tipo") != "resposta"])
             criados, erros = [], []
             for it in itens[:100]:
                 if not isinstance(it, dict):
@@ -3101,6 +3206,8 @@ class H(BaseHTTPRequestHandler):
             return self._envia(*avaliar_site_lead(m.group(1)))
         if path == "/api/sites/avaliar":
             return self._envia(200, avaliar_sites_lote(self._corpo().get("n")))
+        if path == "/api/whatsapp/conferir":
+            return self._envia(*conferir_lote(self._corpo().get("n")))
         m = re.fullmatch(r"/api/leads/([\w-]+)/tratada", path)
         if m:
             d = self._corpo()

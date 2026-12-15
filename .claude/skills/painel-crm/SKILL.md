@@ -58,6 +58,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/rascunhos` | Rascunhos pendentes (`?estado=todos` para todos). `invalido` traz o motivo se o lead mudou |
 | `PATCH /api/rascunhos/{id}` | `{"texto": "..."}` corrige um rascunho pendente |
 | `POST /api/rascunhos/{id}/descartar` | Descarta o rascunho (não mexe no lead) |
+| `POST /api/whatsapp/conferir` `{"n"?}` e `GET /api/whatsapp/conferir` | Pergunta ao WhatsApp, pela Evolution e sem mandar mensagem, se o número de até 50 leads (Novo ou Contatado) tem WhatsApp. Número sem WhatsApp fica fora dos candidatos e não recebe rascunho; telefone fixo com WhatsApp Business ganha o campo `whatsapp`. Rascunho novo já confere antes, quando a Evolution está conectada |
 | `POST /api/leads/{id}/site` | Abre o site do lead e guarda em `site_check`: `abre`, `whatsapp`, `https`, `celular`, `modelo` (texto de exemplo do tema que sobrou) e `problemas` (frases prontas). Entra na pontuação. Use os `problemas` na mensagem para quem já tem site |
 | `POST /api/sites/avaliar` `{"n"?}` e `GET /api/sites/avaliar` | Avalia em segundo plano, um por vez, até 30 sites ainda sem avaliação; o GET mostra o andamento e quantos faltam |
 | `GET /api/followup` | Quem já pode receber o follow-up (com prazo), quantos ainda esperam os 3 dias e `perdidos_semana` (perderam os 14 dias sem follow-up) |

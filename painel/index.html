@@ -724,7 +724,7 @@ const POR_PAG = 50;
 VIEWS.leads = () => {
   crumbs([["Prospecção","#/buscas"],["Leads"]]);
   $("#page").innerHTML = `<div class="ph fade"><div><h1>Leads</h1><p>Todas as empresas encontradas, sem repetição. Clique em uma para abrir a ficha.</p></div>
-    <div class="acts"><button class="btn pri" id="bNovoLead">${ic("plus")}Novo lead</button><button class="btn" id="bSites" title="Abre os sites dos leads (um por vez) e anota se abrem, se têm WhatsApp e se sobrou texto do tema. Entra na pontuação.">${ic("spark")}Avaliar sites</button><button class="btn" id="bCopia">${ic("copy")}Copiar WhatsApps</button><button class="btn" id="bExp">${ic("down")}Exportar para Excel</button></div></div>
+    <div class="acts"><button class="btn pri" id="bNovoLead">${ic("plus")}Novo lead</button><button class="btn" id="bWaChk" title="Pergunta ao WhatsApp, sem mandar mensagem, se os números dos leads têm WhatsApp. Número sem WhatsApp não recebe rascunho; fixo com WhatsApp Business vira lead com WhatsApp.">${ic("wa")}Conferir WhatsApp</button><button class="btn" id="bSites" title="Abre os sites dos leads (um por vez) e anota se abrem, se têm WhatsApp e se sobrou texto do tema. Entra na pontuação.">${ic("spark")}Avaliar sites</button><button class="btn" id="bCopia">${ic("copy")}Copiar WhatsApps</button><button class="btn" id="bExp">${ic("down")}Exportar para Excel</button></div></div>
     <div class="card fade" id="tbl"></div>`;
   tabelaLeads($("#tbl"), () => S.leads, "todos", true);
   $("#bNovoLead").onclick = novoLead;
@@ -735,6 +735,15 @@ VIEWS.leads = () => {
     b.disabled = !e.pendentes; b.innerHTML = `${ic("spark")}Avaliar sites${e.pendentes?` (${e.pendentes})`:""}`;
     if(e.total && e.feitos === e.total){ await carregaLeads(); if($("#tbl")?._draw) $("#tbl")._draw(); }
   };
+  const waPend = async () => { try{ const e = await api("/api/whatsapp/conferir"); const b = $("#bWaChk"); if(b){ b.disabled = !e.pendentes; b.innerHTML = `${ic("wa")}Conferir WhatsApp${e.pendentes?` (${e.pendentes})`:""}`; } }catch{} };
+  $("#bWaChk").onclick = async e => {
+    const b = e.currentTarget; b.disabled = true; b.innerHTML = `${ic("wa")}Conferindo…`;
+    try{ const r = await api("/api/whatsapp/conferir",{method:"POST",body:{n:50}});
+      toast(`${r.conferidos} conferidos: ${r.sem_whatsapp} sem WhatsApp, ${r.recuperados} fixos com WhatsApp`); await carregaLeads(); if($("#tbl")?._draw) $("#tbl")._draw(); }
+    catch(err){ toast(err.message); }
+    waPend();
+  };
+  waPend();
   $("#bSites").onclick = async () => { try{ await api("/api/sites/avaliar",{method:"POST",body:{n:30}}); toast("Avaliando até 30 sites, um por vez"); acompanha(); }catch(err){ toast(err.message); } };
   acompanha();
 };
@@ -871,7 +880,8 @@ document.addEventListener("keydown", e => { if(e.key==="Escape" && leadAberto) f
 function desenhaLead(){
   const l = leadAberto, tpls = S.config?.templates||[], tplSel = ls.get("tplSel", S.config?.padrao);
   const icEv = {whatsapp:"wa",status:"flag",nota:"note",ligacao:"phone",email:"mail",resposta:"msg",criado:"spark"};
-  const origemWa = {site:"encontrado no site da empresa", maps:"informado no Google Maps", telefone:"o telefone é celular", manual:"cadastrado manualmente"}[l.whatsapp_origem]||"";
+  const origemWa = {site:"encontrado no site da empresa", maps:"informado no Google Maps", telefone:"o telefone é celular", manual:"cadastrado manualmente", verificado:"o telefone tem WhatsApp (conferido)"}[l.whatsapp_origem]||"";
+  const wc = l.wa_check && l.wa_check.numero === (l.whatsapp||l.tel_digitos) ? l.wa_check : null;
   const num = l.whatsapp || (l.tel_tipo==="fixo" ? l.tel_digitos : "");
   $("#drawer").innerHTML = `
     <button class="btn ghost sm dr-x" id="drX" aria-label="Fechar">${ic("x")}</button>
@@ -888,7 +898,7 @@ function desenhaLead(){
       ${num&&!l.bloqueado?`<div class="row" style="gap:8px;margin-bottom:6px">
           ${tpls.length?`<select class="in" id="tplSel" style="flex:1;min-width:0">${tpls.map(t=>`<option value="${esc(t.id)}" ${t.id===tplSel?"selected":""}>${esc(t.nome)}</option>`).join("")}</select>`:""}
           <a class="btn wa" id="drWa" href="#" target="_blank" rel="noopener">${ic("wa")}${l.whatsapp?"Chamar no WhatsApp":"Tentar WhatsApp"}</a></div>
-        <div class="hint" style="margin:0 0 14px">${l.whatsapp?`${fTel(l.whatsapp)} · ${origemWa}`:"Telefone fixo: muitas empresas usam WhatsApp Business no fixo."}</div>`:""}
+        <div class="hint" style="margin:0 0 14px">${l.whatsapp?`${fTel(l.whatsapp)} · ${origemWa}`:"Telefone fixo: muitas empresas usam WhatsApp Business no fixo."}${wc?(wc.existe?` · <span style="color:var(--wa)">WhatsApp conferido em ${fData(wc.t)}</span>`:` · <b style="color:var(--err)">sem WhatsApp (conferido em ${fData(wc.t)})</b>`):""}</div>`:""}
       <div class="acts-grid">
         ${l.tel_digitos?`<a class="btn" href="tel:+${esc(l.tel_digitos)}" data-ev="ligacao">${ic("phone")}Ligar</a>`:`<button class="btn" disabled>${ic("phone")}Ligar</button>`}
         ${l.email?`<a class="btn" href="mailto:${esc(l.email.split(",")[0].trim())}" data-ev="email">${ic("mail")}E-mail</a>`:`<button class="btn" disabled>${ic("mail")}E-mail</button>`}
