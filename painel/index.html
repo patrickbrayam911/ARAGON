@@ -694,9 +694,9 @@ function viewBusca(id){
       <div class="hint" style="margin-top:10px">Pode sair desta tela: a busca continua rodando e os leads aparecem sozinhos quando terminar.</div></div></div>`:"";
   if(mesma && rodando && $("#prog")){ $("#prog").outerHTML = progresso; return; }
   $("#page").innerHTML = `<div class="ph fade"><div><div class="row" style="margin-bottom:6px"><span class="pill e-${b.estado}">${ESTADO[b.estado]}</span><span class="muted sm">${TAM[b.parametros.tamanho][0]} · ${fData(b.criado_em)}</span></div><h1>${esc(b.parametros.nichos.join(", "))}</h1><p class="row">${ic("pin")} ${esc(localB(b))}</p></div>
-    <div class="acts">${b.estado==="concluida"?`<button class="btn" id="bExpB">${ic("down")}Exportar</button>`:""}${rodando?`<button class="btn" id="bCanc">${ic("x")}Cancelar</button>`:`<button class="btn" id="bRep">${ic("refresh")}Rodar de novo</button>`}<button class="btn danger" id="bDel">${ic("trash")}Excluir</button></div></div>
+    <div class="acts">${b.estado==="concluida"?`<button class="btn" id="bExpB">${ic("down")}Exportar</button>`:""}${b.recuperavel?`<button class="btn pri" id="bRecup" title="Busca no motor o que já foi coletado antes do erro, sem rodar a busca de novo">${ic("down")}Recuperar resultados</button>`:""}${rodando?`<button class="btn" id="bCanc">${ic("x")}Cancelar</button>`:`<button class="btn" id="bRep">${ic("refresh")}Rodar de novo</button>`}<button class="btn danger" id="bDel">${ic("trash")}Excluir</button></div></div>
     ${progresso}
-    ${b.estado==="erro"?`<div class="note err fade" style="margin-bottom:16px">${ic("flag")}<span><b>Deu erro:</b> ${esc(b.etapa)}</span></div>`:""}
+    ${b.estado==="erro"?`<div class="note err fade" style="margin-bottom:16px">${ic("flag")}<span><b>Deu erro:</b> ${esc(b.etapa)}${b.recuperavel?` O motor pode ter coletado parte das empresas antes do erro: clique em <b>Recuperar resultados</b> para trazer o que já existe, sem rodar a busca de novo.`:""}</span></div>`:""}
     ${(b.avisos||[]).map(a=>`<div class="note" style="margin-bottom:10px">${esc(a)}</div>`).join("")}
     ${b.total?`<div class="grid g4 fade" style="margin-bottom:16px">
       <div class="card kpi"><div class="l">Empresas</div><div class="n num">${fN(b.total)}</div><div class="s">${fN(b.novos??b.total)} novas na base</div></div>
@@ -705,6 +705,7 @@ function viewBusca(id){
       <div class="card kpi"><div class="l">Sem site</div><div class="n num" style="color:var(--warn)">${fN(b.sem_site)}</div><div class="s">oportunidade para quem vende site</div></div></div>
       <div class="card fade" id="tbl"></div>`:""}`;
   $("#bCanc") && ($("#bCanc").onclick = async()=>{ await api(`/api/buscas/${id}/cancelar`,{method:"POST"}); await carregaBuscas(); render(); });
+  $("#bRecup") && ($("#bRecup").onclick = async()=>{ try{ await api(`/api/buscas/${id}/recuperar`,{method:"POST"}); toast("Recuperando do motor…"); await carregaBuscas(); render(); }catch(err){ toast(err.message); } });
   $("#bRep") && ($("#bRep").onclick = async()=>{ if(!confirma("rep"+id,"Rodar esta busca de novo? Leads novos entram na base; status e anotações dos atuais são mantidos.")) return; await api(`/api/buscas/${id}/repetir`,{method:"POST"}); await carregaBuscas(); render(); });
   $("#bDel").onclick = async()=>{ if(!confirma("del"+id,"Excluir esta busca? Leads que você já trabalhou (status ou anotação) continuam na base.")) return; await api(`/api/buscas/${id}`,{method:"DELETE"}); await Promise.all([carregaBuscas(),carregaLeads()]); toast("Busca excluída"); location.hash="#/buscas"; };
   if($("#tbl")) api(`/api/buscas/${id}`).then(d => { const ids=new Set(d.lead_ids); const fonte = () => S.leads.filter(l=>ids.has(l.id));

@@ -50,7 +50,7 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/municipios` | Municípios aceitos: `n` (nome), `uf`, `ddd`, `cap` |
 | `POST /api/buscas` | Cria busca (veja abaixo) |
 | `GET /api/buscas` e `GET /api/buscas/{id}` | Estado das buscas |
-| `POST /api/buscas/{id}/cancelar` ou `/repetir` | Cancela ou refaz |
+| `POST /api/buscas/{id}/cancelar`, `/repetir` ou `/recuperar` | Cancela, refaz, ou (busca com `recuperavel: true`) traz do motor o que já foi coletado antes do erro, sem ir de novo ao Google |
 | `DELETE /api/buscas/{id}` | Apaga a busca. Mantém leads já trabalhados, a menos que use `?leads=apagar` |
 | `GET /api/candidatos?tipo=primeiro\|followup&n=20` | Leads prontos para um rascunho, na ordem de prioridade, com `motivo`. Filtros opcionais: `cidade`, `sem_site=1`, `com_site=1` (quem já tem site: ofereça automação ou melhoria, não um site novo). Follow-up traz `primeira_mensagem` e `dias` |
 | `POST /api/rascunhos` | `{"itens": [{"lead_id", "texto", "tipo": "primeiro\|followup\|resposta", "modelo"?, "motivo"?}]}` cria rascunhos. Devolve `criados` e `erros` por item |

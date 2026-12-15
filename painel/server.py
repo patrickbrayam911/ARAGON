@@ -714,7 +714,9 @@ def resumo_busca(b):
                com_whatsapp=sum(1 for l in ls if l["whatsapp"]),
                com_email=sum(1 for l in ls if l["email"]),
                sem_site=sum(1 for l in ls if not l["site"]),
-               posicao_fila=(fila.index(b["id"]) + 1) if b["id"] in fila else 0)
+               posicao_fila=(fila.index(b["id"]) + 1) if b["id"] in fila else 0,
+               # erro ou cancelada depois de passar pelo motor: dá para buscar lá o que já foi coletado
+               recuperavel=b["estado"] in ("erro", "cancelada") and bool(b.get("jobs_motor")))
     return out
 
 def lead_publico(l, taxas=None):

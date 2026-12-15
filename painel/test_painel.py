@@ -591,6 +591,11 @@ class MotorTravado(Base):
         self.assertEqual(len(b["lead_ids"]), 4)
         self.assertTrue(all(m == "GET" for m, _ in chamadas))
         self.assertTrue(any("Recuperado do motor: 4" in a for a in b["avisos"]))
+        self.assertFalse(srv.resumo_busca(b)["recuperavel"])            # concluída: nada a recuperar
+        b["estado"] = "erro"
+        self.assertTrue(srv.resumo_busca(b)["recuperavel"])             # o botão "Recuperar resultados" aparece
+        b["jobs_motor"] = []
+        self.assertFalse(srv.resumo_busca(b)["recuperavel"])            # nunca passou pelo motor
 
     def test_concluida_normal(self):
         self.motor(lambda t, j: "ok" if t > 60 else "working", lambda t: 5)
