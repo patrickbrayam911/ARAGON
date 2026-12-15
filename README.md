@@ -18,6 +18,7 @@ responde. Você só decide e aprova. Tudo roda **no seu computador**, com os seu
 | ![Respostas no topo do Início, com Marcar como lida](docs/screenshots/inicio-respostas.jpg) | ![Taxa de resposta por tipo, modelo, categoria e cidade](docs/screenshots/desempenho.jpg) |
 
 As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, telefones e sites fictícios.
+Elas são da versão 1.1.0 e ainda não mostram a etapa Proposta enviada nem os botões novos da 1.2.0.
 
 ## Destaques
 
@@ -25,8 +26,9 @@ As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, t
   **Gerar rascunhos** escolhe os leads e escreve as mensagens. Cada uma só sai com o seu clique em
   **Aprovar envios**: o servidor recusa envio que não venha da página do painel, então script nenhum
   dispara mensagem sozinho. Nunca há envio em lote.
-- **Pontuação de 0 a 100 que aprende.** Sem site próprio, WhatsApp, nota e avaliações, mais a **taxa de
-  resposta real** do nicho, suavizada pela média enquanto há poucos envios. Cada ponto vem com o motivo.
+- **Pontuação de 0 a 100 que aprende.** Sem site próprio (ou com site fora do ar ou com problemas),
+  WhatsApp, nota e avaliações, mais a **taxa de resposta real** do nicho, suavizada pela média enquanto
+  há poucos envios. Cada ponto vem com o motivo.
 - **Ritmo que protege o seu número.** Limite diário e intervalo entre envios no servidor (só para
   prospecção: responder é livre), aviso fora do horário e nos feriados, follow-up único com prazo de
   14 dias, a mesma empresa nunca abordada duas vezes e bloqueio do número de quem pede para parar,
@@ -47,10 +49,10 @@ As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, t
 | | |
 |---|---|
 | Dependências Python externas | **0** (só biblioteca padrão) |
-| Testes automáticos | **108** (97 do painel, 11 do scraper), offline |
+| Testes automáticos | **120** (109 do painel, 11 das funções de coleta), offline |
 | Envios por vez | **1**, sempre com aprovação |
-| Limite diário padrão | **30** mensagens (teto de 50), 30 s entre envios |
-| Follow-up | **1** por lead, entre 3 e 14 dias depois da primeira mensagem |
+| Limite diário padrão | **30** mensagens de prospecção (teto de 50), 30 s entre envios; respostas não contam |
+| Follow-up | **1** por lead, entre 3 e 14 dias depois da primeira mensagem, sem contar feriados |
 | Backup | **1** por dia, guardando os últimos 30 |
 
 ## Stack
@@ -95,7 +97,7 @@ Python 3, e Linux, macOS ou Windows com WSL. O passo a passo completo está no [
 
 ```
 painel/
-├─ server.py          # servidor e API: fila de buscas, leads, WhatsApp, rascunhos, pontuação, clientes
+├─ server.py          # servidor e API: buscas, leads, WhatsApp, rascunhos, pontuação, propostas, clientes
 ├─ index.html         # o painel (uma página, sem build)
 ├─ fila.html          # fila do dia e conexão do WhatsApp
 ├─ test_painel.py     # testes offline, com a Evolution simulada
