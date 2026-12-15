@@ -185,7 +185,9 @@ class Mensagens(Base):
         self.assertFalse(srv.mesmo_tel("123@lid", "123@lid"))
         for txt, esperado in [("pare de me mandar mensagem", True), ("Não, obrigado", False), ("me remove da lista", True),
                               ("Não tenho interesse", False), ("não quero", True), ("não me incomode mais", True),
-                              ("Quero saber o preço", False), ("Para quando seria?", False), ("ok, pode mandar", False)]:
+                              ("Quero saber o preço", False), ("Para quando seria?", False), ("ok, pode mandar", False),
+                              ("Agradeço o atendimento e sinto muito de vc sair daqui", False), ("quero sair da lista", True),
+                              ("me tira dessa lista", True), ("pode me sair", True), ("sair dessa lista", True)]:
             self.assertEqual(srv.eh_optout(txt), esperado, txt)
 
 

@@ -941,7 +941,10 @@ STATUS_MSG = {"ERROR": "erro", "PENDING": "enviando", "SERVER_ACK": "enviada",
               "DELIVERY_ACK": "entregue", "READ": "lida", "PLAYED": "lida"}
 # Pedido para parar: bloqueia o número. Recusa educada ("não tenho interesse", "não, obrigado")
 # não entra aqui: vira a classe "recusa" e o lead é descartado, sem bloquear (ver CLASSES).
-OPTOUT_RE = re.compile(r"\b(pare|parar|para de|sair|remov\w*|descadastr\w*|nao (quero|me (mande|envie|chame|procure|incomode))"
+# "Sair" só conta como pedido quando a pessoa fala de si ("quero sair", "sair da lista"): sozinho pega
+# frases como "sinto muito de você sair daqui" (depoimento enviado por um cliente).
+OPTOUT_RE = re.compile(r"\b(pare|parar|para de|(quero|queria|gostaria de|pode me|me deixa|vou) sair|sair d[ae]ss?[ae]? (lista|grupo|contato)"
+                       r"|me (tira|tire|exclu\w*)|remov\w*|descadastr\w*|nao (quero|me (mande|envie|chame|procure|incomode))"
                        r"|stop|bloque\w*)\b")
 msgs_acordar = threading.Event()
 
