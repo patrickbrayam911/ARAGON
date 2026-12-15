@@ -1327,7 +1327,7 @@ VIEWS.aprovar = async () => {
       <select class="in" id="gTipo" style="width:auto"><option value="primeiro">Primeiro contato</option><option value="followup" ${AP.filtro==="followup"?"selected":""}>Follow-up</option></select>
       <input class="in" id="gN" type="number" min="1" max="50" value="10" style="width:80px" aria-label="Quantos">
       <button class="btn" id="gBtn">${ic("spark")}Gerar rascunhos</button></div>`;
-  $("#page").innerHTML = `<div class="ph"><div><h1>Aprovar envios</h1><p>Mensagens preparadas pelo agente ou pelos seus modelos. Cada uma só sai quando você aprova. Hoje: <b>${env.enviados_hoje} de ${env.limite}</b> envios.</p></div>
+  $("#page").innerHTML = `<div class="ph"><div><h1>Aprovar envios</h1><p>Mensagens preparadas pelo agente ou pelos seus modelos. Cada uma só sai quando você aprova. Hoje: <b>${env.enviados_hoje} de ${env.limite}</b> envios de prospecção${env.respostas_enviadas_hoje?`, mais ${env.respostas_enviadas_hoje} ${env.respostas_enviadas_hoje>1?"respostas":"resposta"}`:""}. Respostas não entram no limite.</p></div>
     <div class="acts">${gerar}</div></div>
     ${!wa.conectado?`<div class="note err" style="margin-bottom:16px">${ic("flag")}<span><b>WhatsApp desconectado.</b> Conecte pela <a href="/fila">fila de envio</a> (botão Conectar WhatsApp) antes de aprovar.</span></div>`:""}
     ${env.fora_horario&&rs.some(x=>x.tipo!=="resposta")?`<div class="note" style="margin-bottom:16px">${ic("flag")}<span><b>Fora do horário comercial.</b> ${esc(env.fora_horario)} Respostas a quem falou com você podem sair normalmente.</span></div>`:""}
@@ -1381,7 +1381,9 @@ VIEWS.aprovar = async () => {
   const atualiza = () => {
     if(!btn || r.invalido || !wa.conectado) return;
     const falta = Math.ceil(env.espera - (Date.now()-envEm)/1000);
-    if(env.restante <= 0){ btn.disabled = true; btn.innerHTML = `${ic("wa")}Limite do dia atingido`; return; }
+    const livre = r.tipo === "resposta";   // responder conversa não entra no limite nem no intervalo
+    if(!livre && env.restante <= 0){ btn.disabled = true; btn.innerHTML = `${ic("wa")}Limite do dia atingido`; return; }
+    if(livre){ btn.disabled = false; btn.innerHTML = `${ic("wa")}Aprovar e enviar`; return; }
     btn.disabled = falta > 0;
     btn.innerHTML = falta > 0 ? `${ic("wa")}Aguarde ${falta}s` : AP.foraOk === r.id ? `${ic("wa")}Enviar mesmo assim` : `${ic("wa")}Aprovar e enviar`;
   };

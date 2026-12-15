@@ -90,7 +90,7 @@ Faça isto uma vez, com calma. São 10 minutos que evitam o número ser banido.
    - **Descartar rascunho:** apaga o texto. O lead não muda.
    - **Prazo** (só follow-up): até quando o follow-up ainda vale. Em amarelo, está perto do fim; esses vêm primeiro na fila.
 6. Fora do seu **horário de envio** (padrão: segunda a sexta, das 9h às 18h; mude em **Configurações**), aparece uma faixa amarela e o primeiro clique em **Aprovar e enviar** não envia: o botão vira **Enviar mesmo assim**. Fim de semana e noite respondem menos e incomodam mais; o melhor é esperar. Respostas a quem falou com você saem a qualquer hora.
-7. Depois de cada envio, o botão mostra **Aguarde Xs**: é o intervalo entre mensagens, de propósito. Quando chegar ao limite do dia, o botão avisa e para.
+7. Depois de cada envio, o botão mostra **Aguarde Xs**: é o intervalo entre mensagens, de propósito. Quando chegar ao limite do dia, o botão avisa e para. Respostas para quem te escreveu ficam fora do limite e do intervalo: dá para responder a qualquer hora.
 
 Rascunho que não foi aprovado hoje continua lá amanhã.
 

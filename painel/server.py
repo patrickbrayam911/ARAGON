@@ -1214,6 +1214,8 @@ def acompanhar_mensagens():
 
 # ── Limite diário e intervalo entre envios (no servidor, valem para qualquer aba) ──
 # A contagem vem de mensagens.json: envios confirmados e incertos (podem ter saído).
+# Só a prospecção (primeiro contato e follow-up) entra no limite e no intervalo. Responder quem
+# escreveu para você é conversa, não disparo: fica livre, mas conta à parte em respostas_enviadas_hoje.
 LIMITE_MAX = 50            # teto de envios por dia, mesmo que o ajuste peça mais
 INTERVALO_MIN = 15         # piso de segundos entre envios
 
@@ -1233,10 +1235,13 @@ def estado_envio(agora=None):
     agora = agora or time.time()
     limite, intervalo = regras_envio()
     with lock:
-        hoje = [m["enviado_em"] for m in mensagens.values() if _dia(m["enviado_em"]) == _dia(agora)]
-        ultimo = max((m["enviado_em"] for m in mensagens.values()), default=0)
+        prosp = [m["enviado_em"] for m in mensagens.values() if not m.get("resposta")]
+        resp_hoje = sum(1 for m in mensagens.values() if m.get("resposta") and _dia(m["enviado_em"]) == _dia(agora))
+    hoje = [t for t in prosp if _dia(t) == _dia(agora)]
+    ultimo = max(prosp, default=0)
     espera = max(0, int(ultimo + intervalo - agora + 0.999))
     return {"dia": _dia(agora), "limite": limite, "intervalo": intervalo, "enviados_hoje": len(hoje),
+            "respostas_enviadas_hoje": resp_hoje,
             "restante": max(0, limite - len(hoje)), "espera": espera,
             "limite_max": LIMITE_MAX, "intervalo_min": INTERVALO_MIN, "fora_horario": fora_horario(agora),
             "horario": dict(zip(("inicio", "fim", "dias"), regras_horario()))}
@@ -1414,7 +1419,7 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
         if incerto_pendente(lid):
             return (409, {"erro": "O último envio para este lead ficou incerto. Confira no WhatsApp "
                                              "e resolva na aba Mensagens antes de enviar de novo."})
-        bloqueio = bloqueio_envio()
+        bloqueio = None if resposta and not followup else bloqueio_envio()   # resposta não entra no limite
         if bloqueio:
             return (429, {"erro": bloqueio, "envio": estado_envio()})
         whatsapp_envios_ativos.add(lid)

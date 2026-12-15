@@ -270,6 +270,20 @@ class LimiteDiario(ServidorHTTP):
         c, r = self.envia("C")
         self.assertEqual(c, 429); self.assertIn("Limite de 2", r["erro"])
 
+    def test_resposta_fora_do_limite(self):
+        self.req("PUT", "/api/envio", {"limite": 1, "intervalo": 60})
+        self.assertEqual(self.envia("A")[0], 200)                 # prospecção esgota o limite
+        for lid in "BC":                                          # respostas saem na hora, sem limite nem intervalo
+            r, erro = srv.criar_rascunho(lid, f"Respondendo {lid}", "resposta", None, "Perguntou", "agente")
+            self.assertIsNone(erro)
+            c, corpo = self.req("POST", f"/api/rascunhos/{r['id']}/enviar", {"confirmado": True})
+            self.assertEqual(c, 200, corpo)
+        _, e = self.req("GET", "/api/envio")
+        self.assertEqual((e["enviados_hoje"], e["respostas_enviadas_hoje"], e["restante"]), (1, 2, 0))
+        self.passa_tempo(120)
+        c, r = self.envia("D")                                    # prospecção continua barrada
+        self.assertEqual(c, 429); self.assertIn("Limite de 1", r["erro"])
+
     def test_um_envio_por_vez(self):
         srv.whatsapp_envios_ativos.add("Z")
         c, r = self.envia("A")
