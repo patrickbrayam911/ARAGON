@@ -71,7 +71,7 @@ CONFIG_PADRAO = {"templates": [
     {"id": "apresentacao", "nome": "Primeiro contato",
      "texto": "Olá, tudo bem? Encontrei a {nome} no Google Maps aqui em {cidade} e queria conversar rapidinho "
               "sobre uma ideia para trazer mais clientes para vocês. Posso te mandar?"},
-    {"id": "sem_site", "nome": "Para quem não tem site",
+    {"id": "sem_site", "nome": "Para quem não tem site", "para": "sem_site",
      "texto": "Oi! Vi a {nome} no Google com ótimas avaliações, mas não encontrei um site de vocês. "
               "Trabalho justamente ajudando {categoria} de {cidade} a aparecer melhor na internet. Posso te mostrar um exemplo?"},
     {"id": "followup", "nome": "Retomar conversa", "followup": True,
@@ -1872,7 +1872,7 @@ def lista_rascunhos(estado="pendente"):
     return sorted(rs, key=lambda r: (urg(r), r["criado_em"]))
 
 
-def candidatos(tipo="primeiro", n=20, cidade="", sem_site=False):
+def candidatos(tipo="primeiro", n=20, cidade="", sem_site=False, com_site=False):
     """Leads prontos para um rascunho, na ordem de prioridade, sem os que já têm rascunho pendente."""
     n = max(1, min(100, int(n or 20)))
     if tipo == "followup":
@@ -1887,7 +1887,8 @@ def candidatos(tipo="primeiro", n=20, cidade="", sem_site=False):
     with lock:
         ls = [l for l in ls if not _pendente(l["id"])
               and (not cidade or norm(l.get("cidade") or "") == norm(cidade))
-              and (not sem_site or not site_proprio(l.get("site")))]
+              and (not sem_site or not site_proprio(l.get("site")))
+              and (not com_site or site_proprio(l.get("site")))]
     out = []
     for l in ls[:n]:
         c = {k: l.get(k) for k in ("id", "nome", "categoria", "bairro", "cidade", "uf", "site", "nota", "avaliacoes", "instagram")}
@@ -1902,18 +1903,40 @@ def candidatos(tipo="primeiro", n=20, cidade="", sem_site=False):
     return out
 
 
-def gerar_rascunhos(tipo="primeiro", n=10, cidade="", sem_site=False):
+PUBLICOS_TPL = ("", "sem_site", "com_site")
+
+
+def publico_tpl(t):
+    """Para quem o modelo serve: "" (todos), "sem_site" ou "com_site". Bases antigas não têm o campo:
+    vale o id ("sem_site…" é para quem não tem site)."""
+    p = t.get("para")
+    if p in PUBLICOS_TPL:
+        return p
+    return "sem_site" if str(t.get("id", "")).startswith("sem_site") else ""
+
+
+def tpl_serve(t, l):
+    p = publico_tpl(t)
+    return not p or (p == "com_site") == site_proprio(l.get("site"))
+
+
+def gerar_rascunhos(tipo="primeiro", n=10, cidade="", sem_site=False, com_site=False):
     """Rascunhos a partir dos modelos, alternando entre eles para os textos não saírem iguais.
-    O modelo "sem_site" só vai para quem não tem site próprio."""
+    Cada lead só recebe modelo que serve para ele: "Para quem não tem site" não vai para quem tem,
+    e o de quem já tem site (ex.: atendimento com IA) não vai para quem não tem."""
     with lock:
         tpls = [t for t in config.get("templates", []) if bool(t.get("followup")) == (tipo == "followup")]
     if not tpls:
         return [], [{"erro": "Nenhum modelo de " + ("follow-up" if tipo == "followup" else "primeiro contato") + " cadastrado."}]
     criados, erros = [], []
-    for i, c in enumerate(candidatos(tipo, n, cidade, sem_site)):
+    for i, c in enumerate(candidatos(tipo, n, cidade, sem_site, com_site)):
         with lock:
             l = leads[c["id"]]
-        opcoes = [t for t in tpls if t["id"] != "sem_site" or not site_proprio(l.get("site"))] or tpls
+        opcoes = [t for t in tpls if tpl_serve(t, l)]
+        if not opcoes:
+            erros.append({"lead_id": l["id"], "erro": "Nenhum modelo serve para este lead (" +
+                          ("ele já tem site" if site_proprio(l.get("site")) else "ele não tem site") + ")."})
+            continue
         t = opcoes[i % len(opcoes)]
         r, erro = criar_rascunho(l["id"], _preenche(t["texto"], l), tipo, t["id"], c["motivo"], "painel")
         (criados.append(r) if r else erros.append({"lead_id": l["id"], "erro": erro}))
@@ -2750,7 +2773,8 @@ class H(BaseHTTPRequestHandler):
             tipo = q.get("tipo", "primeiro")
             if tipo not in TIPOS_GERAR:
                 return self._envia(400, {"erro": "Tipo inválido: use primeiro ou followup."})
-            return self._envia(200, candidatos(tipo, n, q.get("cidade", ""), q.get("sem_site") in ("1", "true")))
+            return self._envia(200, candidatos(tipo, n, q.get("cidade", ""), q.get("sem_site") in ("1", "true"),
+                                              q.get("com_site") in ("1", "true")))
         if path == "/api/desempenho":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try:
@@ -2884,7 +2908,7 @@ class H(BaseHTTPRequestHandler):
                 n = max(1, min(50, int(d.get("n") or 10)))
             except (TypeError, ValueError):
                 n = 10
-            criados, erros = gerar_rascunhos(tipo, n, str(d.get("cidade") or ""), bool(d.get("sem_site")))
+            criados, erros = gerar_rascunhos(tipo, n, str(d.get("cidade") or ""), bool(d.get("sem_site")), bool(d.get("com_site")))
             return self._envia(200, {"criados": [rascunho_publico(r) for r in criados], "erros": erros})
         m = re.fullmatch(r"/api/rascunhos/([0-9a-f]{12})/(descartar|enviar)", path)
         if m:
@@ -3100,7 +3124,7 @@ class H(BaseHTTPRequestHandler):
             return self._envia(404, {"erro": "não encontrado"})
         d = self._corpo()
         tpls = [{"id": str(t.get("id") or uuid.uuid4().hex[:8]), "nome": str(t.get("nome") or "Sem nome")[:80],
-                 "texto": str(t.get("texto") or "")[:2000], "followup": bool(t.get("followup"))}
+                 "texto": str(t.get("texto") or "")[:2000], "followup": bool(t.get("followup")), "para": publico_tpl(t)}
                 for t in d.get("templates", [])][:30]
         with lock:
             config["templates"] = tpls or CONFIG_PADRAO["templates"]

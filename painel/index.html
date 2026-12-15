@@ -1339,6 +1339,7 @@ VIEWS.aprovar = async () => {
   const r = rs[0], prox = rs.slice(1, 8);
   const gerar = `<div class="row" style="gap:8px;flex-wrap:wrap">
       <select class="in" id="gTipo" style="width:auto"><option value="primeiro">Primeiro contato</option><option value="followup" ${AP.filtro==="followup"?"selected":""}>Follow-up</option></select>
+      <select class="in" id="gSite" style="width:auto" aria-label="Quais leads"><option value="">Todos os leads</option><option value="sem_site">Só sem site</option><option value="com_site">Só com site</option></select>
       <input class="in" id="gN" type="number" min="1" max="50" value="10" style="width:80px" aria-label="Quantos">
       <button class="btn" id="gBtn">${ic("spark")}Gerar rascunhos</button></div>`;
   $("#page").innerHTML = `<div class="ph"><div><h1>Aprovar envios</h1><p>Mensagens preparadas pelo agente ou pelos seus modelos. Cada uma só sai quando você aprova. Hoje: <b>${env.enviados_hoje} de ${env.limite}</b> envios de prospecção${env.respostas_enviadas_hoje?`, mais ${env.respostas_enviadas_hoje} ${env.respostas_enviadas_hoje>1?"respostas":"resposta"}`:""}. Respostas não entram no limite.</p></div>
@@ -1378,7 +1379,7 @@ VIEWS.aprovar = async () => {
 
   $("#gBtn").onclick = async e => {
     e.target.disabled = true;
-    try{ const g = await api("/api/rascunhos/gerar",{method:"POST",body:{tipo:$("#gTipo").value, n:+$("#gN").value||10}});
+    try{ const g = await api("/api/rascunhos/gerar",{method:"POST",body:{tipo:$("#gTipo").value, n:+$("#gN").value||10, sem_site:$("#gSite").value==="sem_site", com_site:$("#gSite").value==="com_site"}});
       toast(g.criados.length ? `${g.criados.length} rascunhos criados` : (g.erros[0]?.erro || "Nenhum lead disponível para esse tipo agora")); }
     catch(err){ toast(err.message); }
     VIEWS.aprovar();
@@ -1472,7 +1473,7 @@ VIEWS.mensagens = async () => {
     $("#page").innerHTML = `<div class="ph"><div><h1>Modelos de mensagem</h1><p>Modelos prontos para o WhatsApp. Na ficha do lead, você escolhe qual usar e a mensagem já vai escrita.</p></div>
       <div class="acts"><button class="btn" id="tNovo">${ic("plus")}Novo modelo</button><button class="btn pri" id="tSalva">${ic("check")}Salvar alterações</button></div></div>
       <div class="grid" style="grid-template-columns:${innerWidth<800?"1fr":"minmax(0,300px) minmax(0,1fr)"};align-items:start">
-        <div class="card tpl-list" style="overflow:hidden">${C.templates.map(x=>`<div class="it ${x.id===tplEd?"on":""}" data-t="${esc(x.id)}"><div class="row"><b>${esc(x.nome)}</b>${x.followup?'<span class="pill nodot" style="margin-left:auto">follow-up</span>':""}${C.padrao===x.id?`<span class="pill s-fechado nodot" style="margin-left:${x.followup?"6px":"auto"}">padrão</span>`:""}</div><p>${esc(x.texto)}</p></div>`).join("")}</div>
+        <div class="card tpl-list" style="overflow:hidden">${C.templates.map(x=>`<div class="it ${x.id===tplEd?"on":""}" data-t="${esc(x.id)}"><div class="row"><b>${esc(x.nome)}</b>${x.followup?'<span class="pill nodot" style="margin-left:auto">follow-up</span>':""}${tplPara(x)?`<span class="pill nodot" style="margin-left:${x.followup?"6px":"auto"}">${tplPara(x)==="com_site"?"tem site":"sem site"}</span>`:""}${C.padrao===x.id?`<span class="pill s-fechado nodot" style="margin-left:${x.followup?"6px":"auto"}">padrão</span>`:""}</div><p>${esc(x.texto)}</p></div>`).join("")}</div>
         ${t?`<div class="card"><div class="card-b" style="padding:20px 22px">
           <label class="lbl" style="margin-top:0">Nome do modelo</label><input class="in" id="tNome" value="${esc(t.nome)}">
           <label class="lbl">Mensagem</label><textarea class="in" id="tTxt" rows="6">${esc(t.texto)}</textarea>
@@ -1484,6 +1485,8 @@ VIEWS.mensagens = async () => {
           <div class="row" style="flex-wrap:wrap;gap:14px">
             <label class="switch"><input type="checkbox" id="tPad" ${C.padrao===t.id?"checked":""}> Usar como padrão</label>
             <label class="switch" title="A fila de follow-up alterna entre os modelos marcados aqui"><input type="checkbox" id="tFu" ${t.followup?"checked":""}> Usar no follow-up (2ª mensagem para quem não respondeu)</label>
+            <label class="switch" for="tPara">Para quem
+              <select class="in" id="tPara" style="width:auto;margin-left:6px">${[["","Todos"],["sem_site","Só quem não tem site"],["com_site","Só quem já tem site"]].map(([v,n])=>`<option value="${v}" ${tplPara(t)===v?"selected":""}>${n}</option>`).join("")}</select></label>
             <button class="btn sm danger" id="tDel" style="margin-left:auto" ${C.templates.length<2?"disabled":""}>${ic("trash")}Excluir modelo</button>
           </div>
         </div></div>`:""}
@@ -1498,6 +1501,7 @@ VIEWS.mensagens = async () => {
       $$("[data-var]").forEach(c => c.onclick = () => { const ta=$("#tTxt"), s=ta.selectionStart, v=`{${c.dataset.var}}`; ta.value=ta.value.slice(0,s)+v+ta.value.slice(ta.selectionEnd); t.texto=ta.value; ta.focus(); ta.setSelectionRange(s+v.length,s+v.length); prev(); });
       $("#tPad").onchange = e => { if(e.target.checked) C.padrao=t.id; };
       $("#tFu").onchange = e => { t.followup = e.target.checked; draw(); };
+      $("#tPara").onchange = e => { t.para = e.target.value; draw(); };
       $("#tDel").onclick = () => { if(!confirma("tdel"+t.id,"Excluir este modelo?")) return; C.templates = C.templates.filter(x=>x.id!==t.id); if(C.padrao===t.id) C.padrao=C.templates[0].id; tplEd=C.templates[0].id; draw(); };
     }
     $("#tAuto").onchange = e => C.auto_contatado = e.target.checked;
@@ -1506,6 +1510,9 @@ VIEWS.mensagens = async () => {
   };
   draw();
 };
+
+// Para quem o modelo serve ("" = todos). Bases antigas: o id "sem_site…" vale como "só quem não tem site".
+const tplPara = t => ["","sem_site","com_site"].includes(t.para) ? t.para : (String(t.id||"").startsWith("sem_site") ? "sem_site" : "");
 
 // ═════════════ CONFIGURAÇÕES ═════════════
 VIEWS.config = async () => {

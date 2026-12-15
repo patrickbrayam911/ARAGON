@@ -52,9 +52,9 @@ Base: `http://localhost:8090`. Corpo sempre JSON (`-H 'Content-Type: application
 | `GET /api/buscas` e `GET /api/buscas/{id}` | Estado das buscas |
 | `POST /api/buscas/{id}/cancelar` ou `/repetir` | Cancela ou refaz |
 | `DELETE /api/buscas/{id}` | Apaga a busca. Mantém leads já trabalhados, a menos que use `?leads=apagar` |
-| `GET /api/candidatos?tipo=primeiro\|followup&n=20` | Leads prontos para um rascunho, na ordem de prioridade, com `motivo`. Filtros opcionais: `cidade`, `sem_site=1`. Follow-up traz `primeira_mensagem` e `dias` |
+| `GET /api/candidatos?tipo=primeiro\|followup&n=20` | Leads prontos para um rascunho, na ordem de prioridade, com `motivo`. Filtros opcionais: `cidade`, `sem_site=1`, `com_site=1` (quem já tem site: ofereça automação ou melhoria, não um site novo). Follow-up traz `primeira_mensagem` e `dias` |
 | `POST /api/rascunhos` | `{"itens": [{"lead_id", "texto", "tipo": "primeiro\|followup\|resposta", "modelo"?, "motivo"?}]}` cria rascunhos. Devolve `criados` e `erros` por item |
-| `POST /api/rascunhos/gerar` | `{"tipo", "n", "cidade"?, "sem_site"?}` cria rascunhos a partir dos modelos, alternando entre eles |
+| `POST /api/rascunhos/gerar` | `{"tipo", "n", "cidade"?, "sem_site"?, "com_site"?}` cria rascunhos a partir dos modelos, alternando entre eles; cada lead só recebe modelo cujo `para` (`""`, `sem_site`, `com_site`) serve para ele |
 | `GET /api/rascunhos` | Rascunhos pendentes (`?estado=todos` para todos). `invalido` traz o motivo se o lead mudou |
 | `PATCH /api/rascunhos/{id}` | `{"texto": "..."}` corrige um rascunho pendente |
 | `POST /api/rascunhos/{id}/descartar` | Descarta o rascunho (não mexe no lead) |

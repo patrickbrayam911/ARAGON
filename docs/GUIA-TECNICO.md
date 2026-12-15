@@ -104,6 +104,8 @@ O follow-up passa pelas mesmas travas do primeiro contato (revisão, confirmaç�
 
 **Prazo:** o follow-up vale até 14 dias depois da primeira mensagem. Cada rascunho de follow-up em **Aprovar envios** mostra até quando vale; com 3 dias de envio ou menos, o aviso fica amarelo e o rascunho vai para o começo da fila. O cartão **Hoje** avisa quantos estão perto do fim e quantos perderam o prazo na semana.
 
+Cada modelo tem um campo **Para quem** (Todos, Só quem não tem site, Só quem já tem site). Ao gerar rascunhos, cada lead só recebe modelo que serve para ele, e o filtro "Só com site" em Aprovar envios gera rascunhos para quem já tem site, a quem faz sentido oferecer automação ou melhoria em vez de um site novo.
+
 A fila alterna entre os modelos marcados como follow-up em **Ajustes → Modelos** (chave "Usar no follow-up"), para os textos não saírem todos iguais. O painel já traz dois: "Retomar conversa" e "Follow-up com saída fácil". Rota: `GET /api/followup`; envio por `POST /api/whatsapp/enviar` com `"followup": true`.
 
 ### Desempenho

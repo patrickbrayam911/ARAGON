@@ -921,6 +921,20 @@ class Rascunhos(ServidorHTTP):
         self.assertGreater(len({r["modelo"] for r in g["criados"]}), 1)   # alterna modelos
         self.assertEqual(self.req("GET", "/api/candidatos", navegador=False)[1], [])   # já têm rascunho
 
+    def test_modelo_para_quem_tem_site(self):
+        srv.leads["A"].update(site="https://a.com.br", nome="Ateliê A")
+        srv.leads["B"].update(site="", nome="Barbearia B")
+        for i in "CDE":
+            srv.leads[i]["status"] = "descartado"
+        tpls = [{"id": "sem_site_x", "nome": "Sem site", "texto": "{nome}, sem site"},
+                {"id": "ia", "nome": "Atendimento IA", "texto": "{nome}, atendente com IA", "para": "com_site"}]
+        _, c = self.req("PUT", "/api/config", {"templates": tpls, "padrao": "ia"})
+        self.assertEqual([t["para"] for t in c["templates"]], ["sem_site", "com_site"])   # id antigo vira "sem_site"
+        self.assertEqual([x["id"] for x in self.req("GET", "/api/candidatos?com_site=1", navegador=False)[1]], ["A"])
+        _, g = self.req("POST", "/api/rascunhos/gerar", {"n": 10}, navegador=False)
+        por_lead = {r["lead_id"]: r["modelo"] for r in g["criados"]}
+        self.assertEqual(por_lead, {"A": "ia", "B": "sem_site_x"})
+
     def test_gerar_followup(self):
         srv.leads["A"]["status"] = "contatado"
         srv.mensagens["M1"] = {"id": "M1", "lead_id": "A", "texto": "Oi", "enviado_em": time.time() - 4 * 86400,
