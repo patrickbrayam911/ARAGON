@@ -8,10 +8,12 @@ Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh
 
 ### Respostas e conversas
 - **Respostas fora do limite diário:** só primeiro contato e follow-up contam no limite e no intervalo entre envios. Responder quem escreveu para você sai na hora, mesmo com o limite do dia atingido.
-- **Classificação mais certeira:** recusa educada ("no momento não temos interesse") vira **Sem interesse**, com botão **Descartar**, em vez de cair em Pergunta. O painel lê todas as mensagens que a pessoa mandou desde o seu último contato ("não quero" + "por favor" é pedido para parar), e "já tenho site, mas pode mandar" conta como interesse.
+- **Proposta enviada:** nova etapa do funil. Na ficha, registre o valor e o que foi proposto; o cartão Hoje mostra o total em propostas abertas, e quem não responde em 3 dias aparece em "O que fazer agora" para você pedir retorno.
+- **Classificação mais certeira:** recusa educada ("não tenho interesse", "no momento não temos interesse", "não, obrigado") vira **Sem interesse**, com botão **Descartar**, em vez de cair em Pergunta. O bloqueio do número fica só para quem pede para parar ("pare", "não quero", "me remove"). O painel lê todas as mensagens que a pessoa mandou desde o seu último contato ("não quero" + "por favor" é pedido para parar), e "já tenho site, mas pode mandar" conta como interesse.
 - **Retomar a conversa em:** na ficha do lead, marque o dia combinado ("vejo durante a semana"). No dia, ele aparece no Início em "O que fazer agora" e sai sozinho quando você responde.
 
 ### Prospecção
+- **Conferir WhatsApp:** o painel pergunta ao WhatsApp, sem mandar mensagem, se o número do lead existe. Número sem WhatsApp não recebe rascunho (mensagem que não chega pesa contra o seu número), e telefone fixo com WhatsApp Business vira lead com WhatsApp. Rascunho novo já confere sozinho.
 - **A mesma empresa não é abordada duas vezes:** quando dois cadastros do Google têm o mesmo WhatsApp, depois que um é abordado o outro não recebe primeiro contato nem um segundo follow-up.
 - **Feriados:** os nacionais (inclusive Carnaval, Sexta-feira Santa e Corpus Christi) contam como fora do horário e não entram no prazo do follow-up. Os locais você cadastra em Configurações → Horário de envio.
 - **Avaliar sites:** o painel abre o site de quem já tem um e anota se abre, se tem WhatsApp, se sobrou texto de exemplo do tema, HTTPS e versão para celular. Entra na pontuação e aparece na ficha.

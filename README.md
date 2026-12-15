@@ -31,6 +31,8 @@ As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, t
   prospecção: responder é livre), aviso fora do horário e nos feriados, follow-up único com prazo de
   14 dias, a mesma empresa nunca abordada duas vezes e bloqueio do número de quem pede para parar,
   mesmo que ela volte numa busca nova.
+- **Do primeiro contato à proposta.** Funil com a etapa Proposta enviada (valor e lembrete quando o
+  cliente some), data para retomar cada conversa e números conferidos no WhatsApp antes de abordar.
 - **Olha o site do lead por você.** Abre o site de quem já tem um e anota se está fora do ar, sem
   botão de WhatsApp ou com texto de exemplo do tema: vira pontuação e assunto para a mensagem.
 - **Respostas não se perdem.** O painel acompanha o WhatsApp a cada 30 segundos, separa respostas
