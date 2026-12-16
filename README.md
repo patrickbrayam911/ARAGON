@@ -7,7 +7,7 @@ A ideia vem do nome: como a aranha que dá nome ao projeto, o ARAGON **tece uma 
 Ele busca empresas no Google Maps, dá uma nota para cada uma, prepara as mensagens e avisa quando alguém
 responde. Você só decide e aprova. Tudo roda **no seu computador**, com os seus leads e o seu WhatsApp.
 
-**Versão atual:** 1.2.0 · [Novidades](CHANGELOG.md) · [Manual do usuário](docs/MANUAL.md) · Licença MIT
+**Versão atual:** 1.2.1 · [Novidades](CHANGELOG.md) · [Manual do usuário](docs/MANUAL.md) · Licença MIT
 
 | Leads com pontuação | Aprovar envios |
 |---|---|

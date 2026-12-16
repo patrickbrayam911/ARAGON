@@ -4,6 +4,11 @@ Cada versão lista o que mudou para quem usa o painel. A versão instalada apare
 
 Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh reiniciar` no Linux, ou feche e abra o `python3 painel/server.py`). Seus dados em `painel/dados/` não mudam.
 
+## [1.2.1] - 2026-12-15
+
+### Correção
+- **Pedido para parar mais preciso:** a palavra "sair" sozinha não marca mais a resposta como pedido para parar. Um depoimento enviado por cliente ("sinto muito de você sair daqui") aparecia como "Pediu para parar" e o Início sugeria bloquear o número. Agora só conta quando a pessoa fala de si: "quero sair", "sair da lista", "me tira da lista", "me exclui".
+
 ## [1.2.0] - 2026-12-15
 
 ### Respostas e conversas

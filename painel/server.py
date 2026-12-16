@@ -39,7 +39,7 @@ def carregar_env_local():
 
 carregar_env_local()
 PORT = int(os.environ.get("PAINEL_PORT", "8090"))
-VERSAO = "1.2.0"   # mudou? registre no CHANGELOG.md
+VERSAO = "1.2.1"   # mudou? registre no CHANGELOG.md
 DADOS = os.path.join(HERE, "dados")
 DIR_BUSCAS = os.path.join(DADOS, "buscas")
 ARQ_LEADS = os.path.join(DADOS, "leads.json")
