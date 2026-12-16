@@ -925,7 +925,9 @@ def evolution_conectar():
     try:
         evolution_request("POST", "/instance/create", {"instanceName": instancia, "integration": "WHATSAPP-BAILEYS"})
     except RuntimeError as e:
-        if "HTTP 409" not in str(e):
+        # Instância já existe: a v2.3.8 responde 403 ("name already in use"), versões antigas 409.
+        # Se o 403 for de chave errada, o /instance/connect abaixo falha com o erro certo.
+        if "HTTP 409" not in str(e) and "HTTP 403" not in str(e):
             raise
     return evolution_request("GET", f"/instance/connect/{nome}")
 
