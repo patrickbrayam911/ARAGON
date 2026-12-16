@@ -7,7 +7,7 @@ A ideia vem do nome: como a aranha que dá nome ao projeto, o ARAGON **tece uma 
 Ele busca empresas no Google Maps, dá uma nota para cada uma, prepara as mensagens e avisa quando alguém
 responde. Você só decide e aprova. Tudo roda **no seu computador**, com os seus leads e o seu WhatsApp.
 
-**Versão atual:** 1.2.1 · [Novidades](CHANGELOG.md) · [Manual do usuário](docs/MANUAL.md) · Licença MIT
+**Versão atual:** 1.3.0 · [Novidades](CHANGELOG.md) · [Manual do usuário](docs/MANUAL.md) · Licença MIT
 
 | Leads com pontuação | Aprovar envios |
 |---|---|
@@ -41,7 +41,8 @@ As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, t
   14 dias, a mesma empresa nunca abordada duas vezes e bloqueio do número de quem pede para parar,
   mesmo que ela volte numa busca nova.
 - **Do primeiro contato à proposta.** Funil com a etapa Proposta enviada (valor e lembrete quando o
-  cliente some), data para retomar cada conversa e números conferidos no WhatsApp antes de abordar.
+  cliente some), data para retomar cada conversa, números conferidos no WhatsApp antes de abordar e
+  a proposta em PDF enviada pelo painel, anexada à resposta.
 - **Olha o site do lead por você.** Abre o site de quem já tem um e anota se está fora do ar, sem
   botão de WhatsApp ou com texto de exemplo do tema: vira pontuação e assunto para a mensagem.
 - **Respostas não se perdem.** O painel acompanha o WhatsApp a cada 30 segundos, separa respostas
@@ -56,7 +57,7 @@ As capturas usam a base de demonstração (`scripts/demo_dados.py`): empresas, t
 | | |
 |---|---|
 | Dependências Python externas | **0** (só biblioteca padrão) |
-| Testes automáticos | **120** (109 do painel, 11 das funções de coleta), offline |
+| Testes automáticos | **121** (110 do painel, 11 das funções de coleta), offline |
 | Envios por vez | **1**, sempre com aprovação |
 | Limite diário padrão | **30** mensagens de prospecção (teto de 50), 30 s entre envios; respostas não contam |
 | Follow-up | **1** por lead, entre 3 e 14 dias depois da primeira mensagem, sem contar feriados |

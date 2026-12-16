@@ -74,9 +74,11 @@ Um agente (o Claude Code, por exemplo, com a skill `painel-crm`) pode fazer a ro
 
 O envio continua sendo seu: na tela **Prospecção → Aprovar envios**, cada rascunho aparece com o lead, o motivo da escolha e o texto editável. **Aprovar e enviar** manda aquela mensagem, com as mesmas travas da fila (limite diário, intervalo, um envio por vez). Rascunho de **resposta** (quem escreveu para você) não entra no limite diário nem no intervalo: só primeiro contato e follow-up contam. As respostas enviadas aparecem à parte, em `respostas_enviadas_hoje` de `GET /api/envio`. A mesma empresa às vezes aparece duas vezes no Google (filial, cadastro repetido) com o mesmo WhatsApp: depois que um dos cadastros é abordado, o outro não recebe primeiro contato nem um segundo follow-up, e a conversa segue pelo primeiro. **Pular** deixa para depois e **Descartar rascunho** apaga o texto sem mexer no lead.
 
+**Arquivo junto (PDF, JPG ou PNG, até 10 MB):** só em rascunho de **resposta**, numa conversa que o lead já começou. Arquivo no primeiro contato tem cara de spam e pesa contra o número, por isso o servidor recusa. No rascunho, **Anexar arquivo** escolhe o arquivo; o nome aparece com link para abrir e conferir antes de aprovar, e **Trocar** ou **Remover** mudam de ideia. Ao aprovar, sai uma mensagem só: o arquivo com o texto de legenda (rota `sendMedia` da Evolution). O tipo é conferido pelos primeiros bytes do arquivo, não pelo nome. Os arquivos ficam em `painel/dados/anexos/` (fora do git e do backup diário, que só guarda os JSON); o enviado continua lá para abrir pelo histórico e pela aba Mensagens, e o de rascunho descartado é apagado.
+
 O servidor só aceita envio vindo da página do painel: o navegador marca isso sozinho, e scripts, agentes ou outros sites não. Assim a automação vai até a porta, mas nenhuma mensagem sai sem o clique de uma pessoa.
 
-Rotas: `GET /api/candidatos?tipo=primeiro|followup&n=20`, `GET /api/leads/{id}/conversa`, `GET /api/clientes`, `POST /api/leads/{id}/projetos`, `POST /api/projetos/{id}/parcelas/{n}/pagar|desfazer`, `POST /api/projetos/{id}/reparcelar|lembrete`, `POST /api/rascunhos` (`itens`, com `tipo` `primeiro`, `followup` ou `resposta`), `POST /api/rascunhos/gerar`, `GET /api/rascunhos`, `PATCH /api/rascunhos/{id}`, `POST /api/rascunhos/{id}/descartar`. Rascunhos ficam em `painel/dados/rascunhos.json`.
+Rotas: `GET /api/candidatos?tipo=primeiro|followup&n=20`, `GET /api/leads/{id}/conversa`, `GET /api/clientes`, `POST /api/leads/{id}/projetos`, `POST /api/projetos/{id}/parcelas/{n}/pagar|desfazer`, `POST /api/projetos/{id}/reparcelar|lembrete`, `POST /api/rascunhos` (`itens`, com `tipo` `primeiro`, `followup` ou `resposta` e, só em resposta, `anexo`: `{"nome", "base64"}`), `POST /api/rascunhos/{id}/anexo` (`nome`, `base64`) e `DELETE /api/rascunhos/{id}/anexo`, `GET /api/anexos/{id}` (abre o arquivo), `POST /api/rascunhos/gerar`, `GET /api/rascunhos`, `PATCH /api/rascunhos/{id}`, `POST /api/rascunhos/{id}/descartar`. Rascunhos ficam em `painel/dados/rascunhos.json`.
 
 ### Rotina do dia, respostas e buscas agendadas
 
@@ -157,7 +159,7 @@ Para isso, a Evolution guarda no Postgres local **todas as mensagens do número 
 Os testes rodam offline, só com a biblioteca padrão do Python. Os do painel simulam a Evolution API e usam uma pasta temporária, sem tocar em `painel/dados/`.
 
 ```bash
-python3 painel/test_painel.py      # painel: mensagens, limite diário, envio incerto, lead manual, edição de lead, bloqueio, filtro sem site, backup, follow-up, desempenho, rascunhos, envio só pelo navegador, agendas, respostas, resumo
+python3 painel/test_painel.py      # painel: mensagens, limite diário, envio incerto, lead manual, edição de lead, bloqueio, filtro sem site, backup, follow-up, desempenho, rascunhos, arquivo em resposta, envio só pelo navegador, agendas, respostas, resumo
 python3 scripts/test_scrape.py     # funções de coleta (scripts/scrape.py) que o painel usa
 ```
 

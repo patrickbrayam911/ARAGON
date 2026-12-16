@@ -4,6 +4,14 @@ Cada versão lista o que mudou para quem usa o painel. A versão instalada apare
 
 Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh reiniciar` no Linux, ou feche e abra o `python3 painel/server.py`). Seus dados em `painel/dados/` não mudam.
 
+## [1.3.0] - 2026-12-15
+
+### Arquivo junto com a resposta
+- **Anexar arquivo:** rascunho de resposta pode levar um PDF, JPG ou PNG de até 10 MB, como uma proposta, um orçamento ou uma foto. Em Aprovar envios, **Anexar arquivo** escolhe o arquivo, o nome abre para conferir e **Trocar** ou **Remover** mudam de ideia. Ao aprovar, sai uma mensagem só: o arquivo com o texto de legenda.
+- **O agente também anexa:** ele pode deixar a proposta que gerou anexada ao rascunho; quem aprova o envio continua sendo você.
+- **Só em conversa:** primeiro contato e follow-up continuam só com texto, porque arquivo para quem não pediu tem cara de spam e pesa contra o seu número.
+- **Fica registrado:** o histórico do lead diz qual arquivo foi, e a aba Mensagens tem o link para abrir. Arquivo que o lead manda sem legenda aparece pelo nome, em vez de "[documentMessage]".
+
 ## [1.2.1] - 2026-12-15
 
 ### Correção
