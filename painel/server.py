@@ -15,7 +15,7 @@ guardando os últimos 30 dias.
 
     python3 painel/server.py
 """
-import base64, csv, datetime, difflib, hashlib, io, json, os, re, shutil, socket, subprocess, sys, threading, time, unicodedata
+import base64, csv, datetime, difflib, hashlib, hmac, io, json, os, re, shutil, socket, subprocess, sys, threading, time, unicodedata
 import urllib.error, urllib.parse, urllib.request, uuid, webbrowser, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +39,13 @@ def carregar_env_local():
 
 carregar_env_local()
 PORT = int(os.environ.get("PAINEL_PORT", "8090"))
-VERSAO = "1.3.0"   # mudou? registre no CHANGELOG.md
+# Acesso do n8n do BOOLE (docs/API-BOOLE.md): listener extra no gateway da rede Docker dele,
+# com token e só as rotas de leads. Sem BOOLE_TOKEN no ambiente, esse listener não sobe.
+BOOLE_IP = os.environ.get("BOOLE_IP", "172.30.0.1")
+BOOLE_TENTA_A_CADA = 30   # s entre tentativas de bind enquanto a rede Docker do BOOLE não existe
+AUDITORIA_LINK = "https://maquina.exemplo.ts.net:8443/webhook/auditoria/"
+ORIGENS_LEAD = ("scraping", "landing")
+VERSAO = "1.4.0"   # mudou? registre no CHANGELOG.md
 DADOS = os.path.join(HERE, "dados")
 DIR_BUSCAS = os.path.join(DADOS, "buscas")
 ARQ_LEADS = os.path.join(DADOS, "leads.json")
@@ -236,7 +242,16 @@ def carregar():
     fila.sort(key=lambda i: buscas[i]["criado_em"])
     migrar_bloqueios()
     migrar_followup()
+    migrar_origem()
     salvar_leads()
+
+
+def migrar_origem():
+    """Leads de antes do campo origem vieram todos do scraping (busca, CSV ou cadastro manual)."""
+    with lock:
+        for l in leads.values():
+            if l.get("origem") not in ORIGENS_LEAD:
+                l["origem"] = "scraping"
 
 
 def migrar_followup():
@@ -417,7 +432,7 @@ def mesclar_leads(busca, novos):
                     atual["buscas"].append(busca["id"])
             else:
                 lead = {k: n.get(k, "") for k in CAMPOS_CONTATO}
-                lead.update(id=lid, status=n.get("status") or "novo", obs=n.get("obs", ""),
+                lead.update(id=lid, status=n.get("status") or "novo", obs=n.get("obs", ""), origem="scraping",
                             buscas=[busca["id"]], criado_em=agora, atualizado_em=agora, ultimo_contato=None,
                             nicho=", ".join(busca["parametros"]["nichos"]),
                             historico=[{"t": agora, "tipo": "criado",
@@ -757,6 +772,30 @@ def painel_inicio():
             "eventos": eventos[:12],
             "buscas_ativas": sum(1 for b in buscas.values() if b["estado"] in ("rodando", "na_fila")),
         }
+
+def _numero(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v   # v == v descarta NaN
+
+def validar_auditoria(a):
+    """Valida o {"auditoria": {...}} do BOOLE. Devolve (auditoria limpa, None) ou (None, mensagem de erro)."""
+    if not isinstance(a, dict):
+        return None, "auditoria deve ser um objeto JSON."
+    extras = set(a) - {"nota", "link", "gerada_em", "resumo"}
+    if extras:
+        return None, f"auditoria: campo(s) não aceito(s): {', '.join(sorted(extras))}."
+    nota, link, gerada, resumo = a.get("nota"), a.get("link"), a.get("gerada_em"), a.get("resumo", "")
+    if not _numero(nota) or not 0 <= nota <= 10:
+        return None, "auditoria.nota deve ser um número de 0 a 10."
+    if abs(round(nota, 1) - nota) > 1e-9:
+        return None, "auditoria.nota aceita no máximo uma casa decimal (ex.: 6.5)."
+    if (not isinstance(link, str) or not link.startswith(AUDITORIA_LINK) or len(link) == len(AUDITORIA_LINK)
+            or len(link) > 500 or any(c.isspace() or c in '"<>\\' for c in link)):
+        return None, f"auditoria.link deve começar por {AUDITORIA_LINK} (com o token da auditoria depois)."
+    if not _numero(gerada) or not 1_000_000_000 <= gerada <= time.time() + 86400:
+        return None, "auditoria.gerada_em deve ser um timestamp Unix em segundos (ex.: 1765900000)."
+    if not isinstance(resumo, str) or len(resumo) > 500:
+        return None, "auditoria.resumo deve ser um texto de até 500 caracteres."
+    return {"nota": round(float(nota), 1), "link": link, "gerada_em": int(gerada), "resumo": resumo.strip()}, None
 
 def registrar(l, tipo, txt):
     agora = time.time()
@@ -3121,6 +3160,31 @@ class H(BaseHTTPRequestHandler):
     def _rota(self):
         return urllib.parse.urlparse(self.path).path
 
+    def parse_request(self):
+        """Pedidos que chegam pelo listener do BOOLE passam por _barra_boole antes de qualquer rota."""
+        if not super().parse_request():
+            return False
+        if getattr(self.server, "boole", False):
+            erro = self._barra_boole()
+            if erro:
+                self.close_connection = True
+                self._envia(*erro)
+                return False
+        return True
+
+    def _barra_boole(self):
+        """Token obrigatório (401) e lista fechada de rotas (403). O n8n não envia mensagem pelo CRM."""
+        token = os.environ.get("BOOLE_TOKEN", "")
+        recebido = self.headers.get("X-Boole-Token") or ""
+        if not token or not hmac.compare_digest(recebido.encode(), token.encode()):
+            return 401, {"erro": "Token ausente ou inválido (cabeçalho X-Boole-Token)."}
+        rota = self._rota()
+        lead = re.fullmatch(r"/api/leads/[\w-]+", rota)
+        if not ((self.command == "GET" and (rota == "/api/leads" or lead))
+                or (self.command == "PATCH" and lead) or (self.command == "POST" and rota == "/api/leads")):
+            return 403, {"erro": "Rota não liberada para o BOOLE. Veja docs/API-BOOLE.md."}
+        return None
+
     def _do_navegador(self):
         """O pedido veio da própria página do painel? O navegador marca isso sozinho (Sec-Fetch-Site
         e Origin); curl, scripts e agentes não. Também barra outro site tentando postar no localhost."""
@@ -3435,8 +3499,16 @@ class H(BaseHTTPRequestHandler):
                     registrar(l, "status", "Status: Contatado")
             salvar_leads()
             return self._envia(200, l)
-        if path == "/api/leads":   # lead cadastrado à mão (indicação, teste)
-            d = self._corpo()
+        if path == "/api/leads":   # lead cadastrado à mão (indicação, teste) ou vindo da landing do BOOLE
+            try:
+                d = self._corpo()
+            except ValueError:
+                return self._envia(400, {"erro": "Corpo não é um JSON válido."})
+            if not isinstance(d, dict):
+                return self._envia(400, {"erro": "O corpo deve ser um objeto JSON."})
+            origem = d.get("origem") or "scraping"
+            if origem not in ORIGENS_LEAD:
+                return self._envia(400, {"erro": "origem deve ser \"scraping\" ou \"landing\"."})
             nome = str(d.get("nome") or "").strip()[:200]
             tel, tipo = telefone_br(str(d.get("whatsapp") or ""))
             if not nome:
@@ -3460,8 +3532,10 @@ class H(BaseHTTPRequestHandler):
                          uf=str(d.get("uf") or "").strip().upper()[:2],
                          bairro=str(d.get("bairro") or "").strip()[:120],
                          obs=str(d.get("obs") or "").strip()[:2000],
-                         status="novo", buscas=[], nicho="", criado_em=agora, atualizado_em=agora,
-                         ultimo_contato=None, historico=[{"t": agora, "tipo": "criado", "txt": "Cadastrado manualmente"}])
+                         status="novo", buscas=[], nicho="", criado_em=agora, atualizado_em=agora, origem=origem,
+                         ultimo_contato=None, historico=[{"t": agora, "tipo": "criado",
+                                                          "txt": "Veio da landing page" if origem == "landing"
+                                                          else "Cadastrado manualmente"}])
                 if l["obs"]:
                     l["historico"].append({"t": agora, "tipo": "nota", "txt": l["obs"]})
                 leads[lid] = l
@@ -3522,7 +3596,20 @@ class H(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/leads/([\w-]+)", self._rota())
         if not m or m.group(1) not in leads:
             return self._envia(404, {"erro": "não encontrado"})
-        d, l = self._corpo(), leads[m.group(1)]
+        try:
+            d, l = self._corpo(), leads[m.group(1)]
+        except ValueError:
+            return self._envia(400, {"erro": "Corpo não é um JSON válido."})
+        if not isinstance(d, dict):
+            return self._envia(400, {"erro": "O corpo deve ser um objeto JSON."})
+        if getattr(self.server, "boole", False) and set(d) != {"auditoria"}:
+            # o BOOLE só grava auditoria: status, dados e observações continuam com o dono
+            return self._envia(403, {"erro": "Pelo BOOLE, o PATCH aceita só o campo auditoria."})
+        auditoria = None
+        if "auditoria" in d:
+            auditoria, erro = validar_auditoria(d["auditoria"])
+            if erro:
+                return self._envia(400, {"erro": erro})
         if isinstance(d.get("dados"), dict):
             erro = editar_dados(l, d["dados"])
             if erro:
@@ -3542,6 +3629,9 @@ class H(BaseHTTPRequestHandler):
                 erro = registrar_proposta(l, d["proposta"])
                 if erro:
                     return self._envia(400, {"erro": erro})
+            if auditoria:
+                l["auditoria"] = auditoria
+                registrar(l, "auditoria", f"Auditoria gerada: nota {auditoria['nota']:.1f}".replace(".", ","))
         salvar_leads()
         self._envia(200, l)
 
@@ -3632,6 +3722,32 @@ class H(BaseHTTPRequestHandler):
         self._envia(200, {"ok": True})
 
 
+class ServidorBoole(ThreadingHTTPServer):
+    """Listener do gateway da rede Docker do BOOLE: H checa token e rotas (H._barra_boole)."""
+    boole = True
+
+
+def escutar_boole():
+    """Escuta em BOOLE_IP:PORT (nunca 0.0.0.0). O IP só existe com a rede Docker do BOOLE de pé, que
+    pode subir depois do painel: tenta o bind a cada 30 s e avisa no log só na primeira falha."""
+    if not os.environ.get("BOOLE_TOKEN"):
+        print(f"BOOLE: sem BOOLE_TOKEN no ambiente, {BOOLE_IP}:{PORT} não vai escutar.")
+        return
+    avisou = False
+    while True:
+        try:
+            s = ServidorBoole((BOOLE_IP, PORT), H)
+        except OSError as e:
+            if not avisou:
+                print(f"BOOLE: {BOOLE_IP}:{PORT} indisponível ({e.strerror or e}); tentando a cada {BOOLE_TENTA_A_CADA} s.")
+                avisou = True
+            time.sleep(BOOLE_TENTA_A_CADA)
+            continue
+        print(f"BOOLE: escutando em http://{BOOLE_IP}:{PORT} (só com X-Boole-Token)")
+        s.serve_forever()
+        return
+
+
 def main():
     carregar()
     threading.Thread(target=trabalhador, daemon=True).start()
@@ -3645,6 +3761,7 @@ def main():
         threading.Thread(target=H6(("::1", PORT), H).serve_forever, daemon=True).start()
     except OSError:
         pass
+    threading.Thread(target=escutar_boole, daemon=True).start()
     url = f"http://localhost:{PORT}"
     print(f"Painel de prospecção rodando em {url}  (Ctrl+C para parar)")
     if not motor_ok():

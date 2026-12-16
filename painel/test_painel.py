@@ -433,6 +433,121 @@ class LeadManual(ServidorHTTP):
         self.assertEqual((c, r["lead_id"]), (409, "A"))
 
 
+class Boole(ServidorHTTP):
+    """Listener do BOOLE (172.30.0.1 em produção): aqui um ServidorBoole numa porta local temporária."""
+    TOKEN = "t" * 64
+    LINK = srv.AUDITORIA_LINK + "abc123"
+
+    def setUp(self):
+        super().setUp()
+        self._tok = os.environ.get("BOOLE_TOKEN")
+        os.environ["BOOLE_TOKEN"] = self.TOKEN
+        self.boole = srv.ServidorBoole(("127.0.0.1", 0), srv.H)
+        threading.Thread(target=self.boole.serve_forever, daemon=True).start()
+        self.base_boole = f"http://127.0.0.1:{self.boole.server_address[1]}"
+
+    def tearDown(self):
+        self.boole.shutdown(); self.boole.server_close()
+        if self._tok is None:
+            os.environ.pop("BOOLE_TOKEN", None)
+        else:
+            os.environ["BOOLE_TOKEN"] = self._tok
+        super().tearDown()
+
+    def rb(self, metodo, path, corpo=None, token=TOKEN):
+        cab = {"Content-Type": "application/json"} | ({"X-Boole-Token": token} if token is not None else {})
+        r = urllib.request.Request(self.base_boole + path, json.dumps(corpo).encode() if corpo is not None else None,
+                                   cab, method=metodo)
+        try:
+            with urllib.request.urlopen(r) as f:
+                return f.status, json.loads(f.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def aud(self, **k):
+        return {"auditoria": {"nota": 6.5, "link": self.LINK, "gerada_em": 1765900000, "resumo": "Sem site."} | k}
+
+    def test_sem_token_ou_token_errado_401(self):
+        for tok in (None, "", "errado", self.TOKEN[:-1]):
+            self.assertEqual(self.rb("GET", "/api/leads", token=tok)[0], 401, tok)
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", self.aud(), token="x")[0], 401)
+        self.assertNotIn("auditoria", srv.leads["A"])
+
+    def test_sem_boole_token_no_ambiente_recusa_tudo(self):
+        os.environ["BOOLE_TOKEN"] = ""
+        self.assertEqual(self.rb("GET", "/api/leads", token="")[0], 401)
+
+    def test_rotas_fora_da_lista_403(self):
+        for metodo, path, corpo in [("POST", "/api/whatsapp/enviar", {"lead_id": "A", "texto": "Oi", "confirmado": True}),
+                                    ("POST", "/api/rascunhos", {"lead_id": "A", "texto": "Oi"}),
+                                    ("GET", "/api/config", None), ("GET", "/api/leads/A/conversa", None),
+                                    ("POST", "/api/leads/lote", {"ids": ["A"], "status": "fechado"}),
+                                    ("POST", "/api/bloqueados", {"lead_id": "A"}), ("DELETE", "/api/leads/A", None),
+                                    ("GET", "/", None), ("PUT", "/api/envio", {})]:
+            self.assertEqual(self.rb(metodo, path, corpo)[0], 403, (metodo, path))
+        self.assertEqual((srv.mensagens, srv.rascunhos), ({}, {}))
+        self.assertEqual(srv.leads["A"]["status"], "novo")
+
+    def test_rotas_liberadas(self):
+        c, ls = self.rb("GET", "/api/leads")
+        self.assertEqual((c, len(ls)), (200, 5))
+        c, l = self.rb("GET", "/api/leads/A")
+        self.assertEqual((c, l["id"]), (200, "A"))
+        self.assertEqual(self.rb("GET", "/api/leads/nao-existe")[0], 404)
+        c, l = self.rb("POST", "/api/leads", {"nome": "Landing", "whatsapp": "(48) 99777-1234", "origem": "landing"})
+        self.assertEqual((c, l["origem"]), (201, "landing"))
+
+    def test_patch_pelo_boole_so_aceita_auditoria(self):
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", {"status": "fechado"})[0], 403)
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", self.aud() | {"obs": "x"})[0], 403)
+        self.assertEqual(srv.leads["A"]["status"], "novo")
+
+    def test_auditoria_valida(self):
+        c, l = self.rb("PATCH", "/api/leads/A", self.aud())
+        self.assertEqual(c, 200)
+        self.assertEqual(l["auditoria"], {"nota": 6.5, "link": self.LINK, "gerada_em": 1765900000, "resumo": "Sem site."})
+        self.assertEqual(l["historico"][-1]["txt"], "Auditoria gerada: nota 6,5")
+        c, l = self.rb("PATCH", "/api/leads/A", self.aud(nota=0, resumo=""))   # a mais recente substitui
+        self.assertEqual((c, l["auditoria"]["nota"]), (200, 0.0))
+        self.assertEqual(json.load(open(srv.ARQ_LEADS))["A"]["auditoria"]["nota"], 0.0)
+        self.assertEqual(self.req("PATCH", "/api/leads/B", self.aud(nota=10))[0], 200)   # pela porta local também
+
+    def test_auditoria_invalida_400(self):
+        invalidos = [self.aud(nota=10.5), self.aud(nota=-1), self.aud(nota=6.55), self.aud(nota="7"), self.aud(nota=True),
+                     self.aud(link="https://outro.site/webhook/auditoria/x"), self.aud(link="http://maquina.exemplo.ts.net:8443/webhook/auditoria/x"),
+                     self.aud(link=srv.AUDITORIA_LINK), self.aud(gerada_em=1765900000000), self.aud(gerada_em="ontem"),
+                     self.aud(resumo="x" * 501), self.aud(extra=1), {"auditoria": "6.5"}]
+        for corpo in invalidos:
+            c, r = self.rb("PATCH", "/api/leads/A", corpo)
+            self.assertEqual(c, 400, corpo); self.assertIn("auditoria", r["erro"])
+        sem = dict(self.aud()["auditoria"]); del sem["link"]
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", {"auditoria": sem})[0], 400)
+        self.assertNotIn("auditoria", srv.leads["A"])
+        self.assertEqual(srv.leads["A"]["historico"], [])
+
+    def test_origem(self):
+        c, l = self.req("POST", "/api/leads", {"nome": "Manual", "whatsapp": "(48) 99777-4321"})
+        self.assertEqual((c, l["origem"]), (201, "scraping"))
+        self.assertEqual(self.req("POST", "/api/leads", {"nome": "X", "whatsapp": "(48) 99777-5555", "origem": "insta"})[0], 400)
+
+
+class MigracaoOrigem(Base):
+    def test_leads_antigos_viram_scraping_sem_perder_dados(self):
+        srv.leads["A"] = lead("A", status="respondeu", historico=[{"t": 1, "tipo": "nota", "txt": "oi"}])
+        srv.leads["L"] = lead("L") | {"origem": "landing"}
+        srv.leads["Z"] = lead("Z") | {"origem": "lixo"}
+        antes = json.loads(json.dumps(srv.leads["A"]))
+        srv.migrar_origem()
+        self.assertEqual({k: l["origem"] for k, l in srv.leads.items()}, {"A": "scraping", "L": "landing", "Z": "scraping"})
+        self.assertEqual({k: v for k, v in srv.leads["A"].items() if k != "origem"}, antes)
+
+    def test_lead_novo_de_busca_vem_como_scraping(self):
+        busca = {"id": "b1", "parametros": {"nichos": ["padaria"]}}
+        ids = srv.mesclar_leads(busca, [{"place_id": "p1", "nome": "Padaria X", "endereco": "Rua 1"}])
+        self.assertEqual(srv.leads[ids[0]]["origem"], "scraping")
+
+
 class EdicaoLead(ServidorHTTP):
     """PATCH /api/leads/{id} com "dados": edição manual."""
 

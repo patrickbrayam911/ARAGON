@@ -4,6 +4,13 @@ Cada versão lista o que mudou para quem usa o painel. A versão instalada apare
 
 Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh reiniciar` no Linux, ou feche e abra o `python3 painel/server.py`). Seus dados em `painel/dados/` não mudam.
 
+## [1.4.0] - 2026-12-16
+
+### Auditorias do BOOLE
+- **Nota da auditoria no lead:** quando o BOOLE gera a auditoria de um lead, a ficha mostra a nota de 0 a 10, o resumo e o botão **Ver auditoria**, que abre a página. Na lista de leads, a nota aparece embaixo da categoria. O histórico registra "Auditoria gerada: nota X".
+- **Origem do lead:** todo lead agora diz de onde veio: `scraping` (busca, CSV ou cadastro manual) ou `landing` (formulário da landing page). Os leads que você já tinha viraram `scraping`, sem mudar mais nada.
+- **Acesso restrito para o n8n:** o painel escuta também em `172.30.0.1:8090`, o gateway da rede Docker do BOOLE, com token obrigatório e só quatro rotas: listar leads, ver um lead, gravar auditoria e cadastrar lead. Envio de WhatsApp, rascunhos e configurações ficam fora. Contrato em `docs/API-BOOLE.md`.
+
 ## [1.3.0] - 2026-12-15
 
 ### Arquivo junto com a resposta

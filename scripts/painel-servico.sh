@@ -45,6 +45,7 @@ ExecStart=$PY $RAIZ/painel/server.py --sem-navegador
 Restart=on-failure
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-%h/.config/aragon/boole.env
 
 [Install]
 WantedBy=default.target
