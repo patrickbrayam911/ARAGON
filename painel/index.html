@@ -422,6 +422,7 @@ const I = {
   check:'<path d="m5 12 5 5L20 7"/>',
   refresh:'<path d="M20 11a8 8 0 0 0-14.8-4M4 4v4h4M4 13a8 8 0 0 0 14.8 4M20 20v-4h-4"/>',
   trash:'<path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/>',
+  clip:'<path d="m20.5 11.5-8.3 8.3a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>',
 };
 const ic = (n, cls="i") => `<svg class="${cls}" viewBox="0 0 24 24">${I[n]}</svg>`;
 
@@ -1003,6 +1004,7 @@ function desenhaLead(){
 // ═════════════ CLIENTES E PAGAMENTOS ═════════════
 // Projetos vendidos e parcelas. O lembrete de pagamento vira um rascunho em Aprovar envios: nada sai sem o seu clique.
 const fR = c => ((c||0)/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+const fTam = b => b >= 1048576 ? `${(b/1048576).toLocaleString("pt-BR",{maximumFractionDigits:1})} MB` : `${Math.max(1, Math.round(b/1024))} KB`;
 const fDia = iso => iso ? iso.split("-").reverse().join("/") : "—";
 const hojeIso = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10); };
 const SIT = { paga:["Paga","var(--green)"], atrasada:["Atrasada","var(--err)"], hoje:["Vence hoje","var(--warn)"], a_vencer:["A vencer","var(--muted)"] };
@@ -1243,7 +1245,7 @@ VIEWS.envios = async () => {
     `<div class="twrap"><table class="t"><thead><tr><th>Lead</th><th>Mensagem</th><th>Enviada</th><th>Situação</th><th>Resposta</th><th></th></tr></thead><tbody>
     ${ms.map(m=>{ const ult = m.respostas[m.respostas.length-1];
       return `<tr data-l="${esc(m.lead_id)}"><td><div class="lead-n">${esc(m.lead.nome)}</div><div class="lead-c">${esc([m.lead.categoria,m.lead.bairro].filter(Boolean).join(" · "))}</div>${m.lead.status?`<div style="margin-top:4px">${pillSt(m.lead.status)}</div>`:""}</td>
-        <td class="sm" style="max-width:280px"><div style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden" title="${esc(m.texto)}">${m.followup?`<b class="xs" style="color:var(--accent)">Follow-up · </b>`:""}${esc(m.texto)}</div></td>
+        <td class="sm" style="max-width:280px"><div style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden" title="${esc(m.texto)}">${m.followup?`<b class="xs" style="color:var(--accent)">Follow-up · </b>`:""}${esc(m.texto)}</div>${m.anexo?`<a class="xs" href="/api/anexos/${esc(m.anexo.id)}" target="_blank" rel="noopener">${ic("clip")}${esc(m.anexo.nome)}</a>`:""}</td>
         <td class="muted sm" title="${esc(fData(m.enviado_em))}">${fRel(m.enviado_em)}</td>
         <td>${pillMsg(m)}${m.erro_consulta?`<div class="xs" style="color:var(--warn);margin-top:3px" title="${esc(m.erro_consulta)}">sem atualização</div>`:""}</td>
         <td class="sm" style="max-width:300px">${ult?`<div title="${esc(m.respostas.map(r=>r.texto).join("\n"))}"><b>${esc(ult.texto)}</b></div><div class="xs muted">${fRel(ult.t)}${m.respostas.length>1?` · ${m.respostas.length} respostas`:""}</div>`:`<span class="muted">—</span>`}</td>
@@ -1413,15 +1415,23 @@ VIEWS.aprovar = async () => {
         ${r.tipo==="resposta"?`<div id="apConversa" class="sm" style="margin-bottom:14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;max-height:260px;overflow:auto"><span class="muted">Carregando a conversa…</span></div>`:""}
         <label class="lbl" for="apTxt" style="margin-top:0">Mensagem (edite à vontade antes de aprovar)</label>
         <textarea class="in" id="apTxt" rows="6">${esc(r.texto)}</textarea>
+        ${r.tipo==="resposta"?`<div id="apAnx" style="margin-top:10px">${r.anexo
+          ? `<div class="row" style="gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:8px">
+              ${ic("clip")}<a href="/api/anexos/${esc(r.anexo.id)}" target="_blank" rel="noopener" title="Abrir para conferir antes de aprovar"><b>${esc(r.anexo.nome)}</b></a>
+              <span class="xs muted">${fTam(r.anexo.tamanho)} · vai junto, com a mensagem de legenda</span><span class="sp" style="flex:1"></span>
+              <button class="btn sm" id="apAnxTroca">Trocar</button><button class="btn sm" id="apAnxTira">${ic("x")}Remover</button></div>`
+          : `<div class="row" style="gap:10px;flex-wrap:wrap"><button class="btn sm" id="apAnxAdd">${ic("clip")}Anexar arquivo</button>
+              <span class="xs muted">PDF, JPG ou PNG, até 10 MB. Sai numa mensagem só, com o texto acima de legenda.</span></div>`}
+          <input type="file" id="apAnxIn" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" hidden></div>`:""}
         <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
           <button class="btn pri" id="apEnv" ${r.invalido||!wa.conectado?"disabled":""}>${ic("wa")}Aprovar e enviar</button>
           <button class="btn" id="apPula">Pular</button>
           <button class="btn danger" id="apDesc">${ic("x")}Descartar rascunho</button>
         </div>
-        <div class="xs muted" id="apAviso" style="margin-top:10px">Ao aprovar, a mensagem sai pelo seu WhatsApp para ${esc(r.lead.nome)}. Descartar o rascunho não mexe no lead.</div>
+        <div class="xs muted" id="apAviso" style="margin-top:10px">Ao aprovar, ${r.anexo?`o arquivo <b>${esc(r.anexo.nome)}</b> e a mensagem saem`:"a mensagem sai"} pelo seu WhatsApp para ${esc(r.lead.nome)}. Descartar o rascunho não mexe no lead.</div>
       </div></div>
       <div class="card fade"><div class="card-h"><h3>Na fila (${rs.length})</h3></div><div class="card-b sm">
-        ${prox.length?prox.map(p=>`<div style="padding:8px 0;border-top:1px solid var(--line)"><b>${esc(p.lead.nome)}</b> <span class="xs muted">${p.tipo==="primeiro"?"":esc((TIPO_RASC[p.tipo]||"").toLowerCase())}</span>${p.prazo?.urgente?` <span class="xs" style="color:var(--warn)">prazo ${fPrazo(p.prazo)}</span>`:""}${p.invalido?` <span class="xs" style="color:var(--err)">inválido</span>`:""}<div class="xs muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.texto)}</div></div>`).join(""):`<span class="muted">Este é o último.</span>`}
+        ${prox.length?prox.map(p=>`<div style="padding:8px 0;border-top:1px solid var(--line)"><b>${esc(p.lead.nome)}</b>${p.anexo?` <span class="xs muted" title="${esc(p.anexo.nome)}">${ic("clip")}</span>`:""} <span class="xs muted">${p.tipo==="primeiro"?"":esc((TIPO_RASC[p.tipo]||"").toLowerCase())}</span>${p.prazo?.urgente?` <span class="xs" style="color:var(--warn)">prazo ${fPrazo(p.prazo)}</span>`:""}${p.invalido?` <span class="xs" style="color:var(--err)">inválido</span>`:""}<div class="xs muted" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.texto)}</div></div>`).join(""):`<span class="muted">Este é o último.</span>`}
         ${rs.length>prox.length+1?`<div class="xs muted" style="margin-top:8px">e mais ${rs.length-prox.length-1}</div>`:""}
       </div></div>
     </div>`}`;
@@ -1447,7 +1457,7 @@ VIEWS.aprovar = async () => {
     const falta = Math.ceil(env.espera - (Date.now()-envEm)/1000);
     const livre = r.tipo === "resposta";   // responder conversa não entra no limite nem no intervalo
     if(!livre && env.restante <= 0){ btn.disabled = true; btn.innerHTML = `${ic("wa")}Limite do dia atingido`; return; }
-    if(livre){ btn.disabled = false; btn.innerHTML = `${ic("wa")}Aprovar e enviar`; return; }
+    if(livre){ btn.disabled = false; btn.innerHTML = r.anexo ? `${ic("wa")}Aprovar e enviar com arquivo` : `${ic("wa")}Aprovar e enviar`; return; }
     btn.disabled = falta > 0;
     btn.innerHTML = falta > 0 ? `${ic("wa")}Aguarde ${falta}s` : AP.foraOk === r.id ? `${ic("wa")}Enviar mesmo assim` : `${ic("wa")}Aprovar e enviar`;
   };
@@ -1464,9 +1474,30 @@ VIEWS.aprovar = async () => {
     catch(err){
       $("#apAviso").innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`;
       if(String(err.message).startsWith("Resultado incerto")){ setTimeout(VIEWS.aprovar, 4000); return; }  // saiu da fila; resolver na aba Mensagens
-      btn.disabled = false; btn.innerHTML = `${ic("wa")}Aprovar e enviar`;
+      btn.disabled = false; btn.innerHTML = r.anexo ? `${ic("wa")}Aprovar e enviar com arquivo` : `${ic("wa")}Aprovar e enviar`;
     }
   };
+  // Anexo (só em resposta): guarda o texto editado antes, porque a tela é redesenhada depois
+  const salvaTexto = async () => { const t = $("#apTxt").value.trim();
+    if(t && t !== r.texto) await api(`/api/rascunhos/${r.id}`,{method:"PATCH",body:{texto:t}}); };
+  const escolhe = () => $("#apAnxIn").click();
+  $("#apAnxAdd") && ($("#apAnxAdd").onclick = escolhe);
+  $("#apAnxTroca") && ($("#apAnxTroca").onclick = escolhe);
+  $("#apAnxIn") && ($("#apAnxIn").onchange = e => {
+    const f = e.target.files[0]; if(!f) return;
+    if(f.size > 10*1024*1024){ toast("O arquivo passa de 10 MB."); return; }
+    const rd = new FileReader();
+    rd.onload = async () => {
+      try{ await salvaTexto(); await api(`/api/rascunhos/${r.id}/anexo`,{method:"POST",body:{nome:f.name, base64:rd.result}});
+        toast("Arquivo anexado"); VIEWS.aprovar(); }
+      catch(err){ toast(err.message); }
+    };
+    rd.readAsDataURL(f);
+  });
+  $("#apAnxTira") && ($("#apAnxTira").onclick = async () => {
+    try{ await salvaTexto(); await api(`/api/rascunhos/${r.id}/anexo`,{method:"DELETE"}); toast("Arquivo removido"); VIEWS.aprovar(); }
+    catch(err){ toast(err.message); }
+  });
   $("#apPula").onclick = () => { AP.pulados = AP.pulados.filter(i=>i!==r.id).concat(r.id); VIEWS.aprovar(); };
   $("#apDesc").onclick = async () => {
     try{ await api(`/api/rascunhos/${r.id}/descartar`,{method:"POST"}); toast("Rascunho descartado"); VIEWS.aprovar(); }catch(err){ toast(err.message); }

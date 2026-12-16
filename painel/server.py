@@ -15,7 +15,7 @@ guardando os últimos 30 dias.
 
     python3 painel/server.py
 """
-import csv, datetime, difflib, hashlib, io, json, os, re, shutil, socket, subprocess, sys, threading, time, unicodedata
+import base64, csv, datetime, difflib, hashlib, io, json, os, re, shutil, socket, subprocess, sys, threading, time, unicodedata
 import urllib.error, urllib.parse, urllib.request, uuid, webbrowser, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +39,7 @@ def carregar_env_local():
 
 carregar_env_local()
 PORT = int(os.environ.get("PAINEL_PORT", "8090"))
-VERSAO = "1.2.1"   # mudou? registre no CHANGELOG.md
+VERSAO = "1.3.0"   # mudou? registre no CHANGELOG.md
 DADOS = os.path.join(HERE, "dados")
 DIR_BUSCAS = os.path.join(DADOS, "buscas")
 ARQ_LEADS = os.path.join(DADOS, "leads.json")
@@ -47,6 +47,7 @@ ARQ_CONFIG = os.path.join(DADOS, "config.json")
 ARQ_MSGS = os.path.join(DADOS, "mensagens.json")   # envios pela Evolution API e respostas
 ARQ_BLOQ = os.path.join(DADOS, "bloqueados.json")  # números que pediram para não receber mensagens
 ARQ_RASC = os.path.join(DADOS, "rascunhos.json")   # mensagens preparadas (agente ou painel) esperando aprovação
+DIR_ANEXOS = os.path.join(DADOS, "anexos")          # arquivos anexados a rascunhos de resposta (PDF, JPG, PNG)
 # Backup diário: fora de painel/dados/ e fora do git. Aponte PAINEL_BACKUP_DIR (no .env) para outro
 # disco ou para uma pasta sincronizada se quiser proteção contra perda do HD.
 DIR_BACKUP = os.path.abspath(os.path.expanduser(os.environ.get("PAINEL_BACKUP_DIR") or os.path.join(HERE, "backups")))
@@ -986,10 +987,14 @@ def _texto_evo(rec):
     m = rec.get("message") or {}
     if isinstance(m.get("conversation"), str):
         return m["conversation"]
-    for tipo in ("extendedTextMessage", "imageMessage", "videoMessage", "documentMessage"):
+    for tipo in ("extendedTextMessage", "imageMessage", "videoMessage", "documentMessage", "documentWithCaptionMessage"):
         sub = m.get(tipo) or {}
+        if tipo == "documentWithCaptionMessage":   # documento com legenda vem embrulhado
+            sub = ((sub.get("message") or {}).get("documentMessage")) or {}
         if sub.get("text") or sub.get("caption"):
             return sub.get("text") or sub.get("caption")
+        if sub.get("fileName"):
+            return f"[arquivo: {sub['fileName']}]"
     return f"[{rec.get('messageType') or 'mídia'}]"
 
 
@@ -1581,9 +1586,20 @@ def lista_followup(agora=None):
     return {"dias": FOLLOWUP_DIAS, "prontos": prontos, "aguardando": aguardando, "perdidos_semana": perdidos}
 
 
-def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
+def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, anexo=None):
     """Envio individual pela Evolution, com todas as travas (bloqueio, elegibilidade, um por vez,
-    incerto, limite e intervalo). Devolve (código HTTP, corpo). Quem chama já tem a confirmação do usuário."""
+    incerto, limite e intervalo). Devolve (código HTTP, corpo). Quem chama já tem a confirmação do usuário.
+    Com `anexo` (só em resposta), sai uma mensagem só: o arquivo com o texto de legenda."""
+    if anexo and (followup or not resposta):
+        return (400, {"erro": MSG_ANEXO_SO_RESPOSTA})
+    midia = None
+    if anexo:
+        try:
+            with open(caminho_anexo(anexo), "rb") as f:
+                midia = base64.b64encode(f.read()).decode()
+        except OSError:
+            return (410, {"erro": "O arquivo anexado não foi encontrado. Remova o anexo e anexe de novo."})
+    anexo_reg = {"anexo": {k: anexo[k] for k in ("id", "nome", "ext", "tamanho")}} if anexo else {}
     with lock:
         t = next((t for t in config.get("templates", []) if t["id"] == modelo_id), None)
     modelo = {"modelo": t["id"], "modelo_nome": t["nome"]} if t else {}
@@ -1620,8 +1636,14 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
             return (409, {"erro": "WhatsApp não conectado."})
         instancia = urllib.parse.quote(os.environ.get("EVOLUTION_INSTANCE", "aragon"))
         try:
-            resp = evolution_request("POST", f"/message/sendText/{instancia}",
-                                     {"number": telefone, "text": texto}, timeout=40)
+            if anexo:
+                mime, tipo_midia = ANEXO_TIPOS[anexo["ext"]][:2]
+                resp = evolution_request("POST", f"/message/sendMedia/{instancia}",
+                                         {"number": telefone, "mediatype": tipo_midia, "mimetype": mime, "caption": texto,
+                                          "media": midia, "fileName": anexo["nome"]}, timeout=120)
+            else:
+                resp = evolution_request("POST", f"/message/sendText/{instancia}",
+                                         {"number": telefone, "text": texto}, timeout=40)
         except EvolutionTimeout:
             # A mensagem pode ter saído: conta no limite, aparece como "incerta" na aba
             # Mensagens e bloqueia novo envio a este lead até o usuário conferir.
@@ -1630,9 +1652,10 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
                 mid = "incerto-" + uuid.uuid4().hex[:12]
                 mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
                                   "status": "", "status_em": agora, "chat_jid": None, "respostas": [],
-                                  "verificado_em": 0, "incerto": True, "followup": followup, "resposta": resposta} | modelo
+                                  "verificado_em": 0, "incerto": True, "followup": followup, "resposta": resposta} | modelo | anexo_reg
                 salvar_mensagens()
                 registrar(l, "nota", ("Follow-up" if followup else "Resposta" if resposta else "Envio") +
+                          (f" com o arquivo {anexo['nome']}" if anexo else "") +
                           " pelo WhatsApp com resultado incerto (sem resposta da Evolution API)")
                 salvar_leads()
             return (504, {"erro": "Resultado incerto: a Evolution API não respondeu a tempo. "
@@ -1646,10 +1669,11 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False):
             mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
                               "status": _status_evo(resp.get("status")) or "PENDING", "status_em": agora,
                               "chat_jid": None, "respostas": [], "verificado_em": 0, "followup": followup,
-                              "resposta": resposta} | modelo
+                              "resposta": resposta} | modelo | anexo_reg
             salvar_mensagens()
-            registrar(l, "whatsapp", "Follow-up enviado pela Evolution API" if followup else
-                      "Resposta enviada pela Evolution API" if resposta else "Enviado pela Evolution API")
+            registrar(l, "whatsapp", ("Follow-up enviado pela Evolution API" if followup else
+                      "Resposta enviada pela Evolution API" if resposta else "Enviado pela Evolution API") +
+                      (f", com o arquivo {anexo['nome']}" if anexo else ""))
             if resposta and l.get("retorno") and l["retorno"] <= _hoje():   # o retorno combinado foi feito
                 l.pop("retorno"); l.pop("retorno_nota", None)
             if l["status"] == "novo" and config.get("auto_contatado", True):
@@ -2058,6 +2082,8 @@ def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="
         if any(r["texto"] == texto for r in pend):
             return None, "Texto idêntico a outro rascunho pendente. Varie a mensagem."
         for rid in [k for k, r in rascunhos.items() if r["estado"] != "pendente" and agora - r.get("resolvido_em", agora) > RASC_GUARDAR]:
+            if rascunhos[rid].get("anexo") and rascunhos[rid]["estado"] == "descartado":
+                _apaga_anexo(rascunhos[rid]["anexo"])
             del rascunhos[rid]
         t = next((t for t in config.get("templates", []) if t["id"] == modelo), None)
         rid = uuid.uuid4().hex[:12]
@@ -2066,6 +2092,93 @@ def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="
                           "estado": "pendente", "criado_em": agora}
         salvar_rascunhos()
         return rascunhos[rid], None
+
+
+# ── Arquivo anexado a um rascunho de resposta ───────────────────────────────────
+# Só em resposta (conversa que o lead começou): arquivo no primeiro contato tem cara de spam e pesa
+# contra o número. O tipo é conferido pelos primeiros bytes, não pelo nome. O arquivo fica em
+# painel/dados/anexos/ (fora do git) e continua lá depois do envio, para o histórico.
+ANEXO_MAX = 10 * 1024 * 1024
+ANEXO_TIPOS = {"pdf": ("application/pdf", "document", b"%PDF-"),
+               "jpg": ("image/jpeg", "image", b"\xff\xd8\xff"),
+               "png": ("image/png", "image", b"\x89PNG\r\n\x1a\n")}
+MSG_ANEXO_SO_RESPOSTA = ("Arquivo só vai em resposta, numa conversa que o lead já começou. "
+                         "No primeiro contato e no follow-up, mande só texto.")
+
+
+def caminho_anexo(a):
+    return os.path.join(DIR_ANEXOS, f"{a['id']}.{a['ext']}")
+
+
+def _apaga_anexo(a):
+    try:
+        os.remove(caminho_anexo(a))
+    except OSError:
+        pass
+
+
+def _nome_anexo(nome, ext):
+    nome = os.path.basename(str(nome or "").replace("\\", "/"))
+    nome = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "", nome).strip(" .")
+    base = re.sub(r"\.(pdf|jpe?g|png)$", "", nome, flags=re.I).strip(" .")[:100] or "arquivo"
+    return f"{base}.{ext}"
+
+
+def anexar(rid, nome, conteudo_b64):
+    """Guarda o arquivo (base64, com ou sem o prefixo data:) e liga ao rascunho pendente de resposta.
+    Troca o anexo anterior, se houver. Devolve (código HTTP, corpo)."""
+    b64 = re.sub(r"^data:[^,]*,", "", str(conteudo_b64 or "").strip())
+    try:
+        dados = base64.b64decode(b64, validate=True)
+    except ValueError:
+        return 400, {"erro": "Arquivo inválido."}
+    if not dados:
+        return 400, {"erro": "Arquivo vazio."}
+    if len(dados) > ANEXO_MAX:
+        return 413, {"erro": "O arquivo passa de 10 MB."}
+    ext = next((e for e, (_, _, assinatura) in ANEXO_TIPOS.items() if dados.startswith(assinatura)), None)
+    if not ext:
+        return 415, {"erro": "Só dá para anexar PDF, JPG ou PNG."}
+    with lock:
+        r = rascunhos.get(rid)
+        if not r or r["estado"] != "pendente":
+            return 404, {"erro": "Rascunho não encontrado ou já resolvido."}
+        if r["tipo"] != "resposta":
+            return 400, {"erro": MSG_ANEXO_SO_RESPOSTA}
+        a = {"id": uuid.uuid4().hex[:16], "nome": _nome_anexo(nome, ext), "ext": ext,
+             "tamanho": len(dados), "em": time.time()}
+        os.makedirs(DIR_ANEXOS, exist_ok=True)
+        tmp = caminho_anexo(a) + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(dados)
+        os.replace(tmp, caminho_anexo(a))
+        antigo, r["anexo"] = r.get("anexo"), a
+        salvar_rascunhos()
+    if antigo:
+        _apaga_anexo(antigo)
+    return 200, rascunho_publico(r)
+
+
+def tirar_anexo(rid):
+    with lock:
+        r = rascunhos.get(rid)
+        if not r or r["estado"] != "pendente":
+            return 404, {"erro": "Rascunho não encontrado ou já resolvido."}
+        a = r.pop("anexo", None)
+        salvar_rascunhos()
+    if a:
+        _apaga_anexo(a)
+    return 200, rascunho_publico(r)
+
+
+def achar_anexo(aid):
+    """Metadados do anexo pelo id, num rascunho ou numa mensagem enviada."""
+    with lock:
+        for x in list(rascunhos.values()) + list(mensagens.values()):
+            a = x.get("anexo")
+            if a and a.get("id") == aid:
+                return a
+    return None
 
 
 def _dm(dia):
@@ -2181,8 +2294,8 @@ def enviar_rascunho(rid, texto=None, fora_horario_ok=False):
             texto = str(texto).strip()
             if texto != r["texto"]:
                 r["texto"], r["editado"] = texto, True
-        lid, txt, tipo, modelo = r["lead_id"], r["texto"], r["tipo"], r.get("modelo")
-    codigo, corpo = enviar_whatsapp(lid, txt, tipo == "followup", modelo, tipo == "resposta")
+        lid, txt, tipo, modelo, anexo = r["lead_id"], r["texto"], r["tipo"], r.get("modelo"), r.get("anexo")
+    codigo, corpo = enviar_whatsapp(lid, txt, tipo == "followup", modelo, tipo == "resposta", anexo)
     with lock:
         if codigo == 200 or corpo.get("incerto"):
             r["estado"], r["resolvido_em"] = ("enviado" if codigo == 200 else "incerto"), time.time()
@@ -3021,6 +3134,23 @@ class H(BaseHTTPRequestHandler):
                 return self._envia(200, f.read(), "text/html; charset=utf-8")
         if path == "/api/status":
             return self._envia(200, {"motor": motor_ok(), "fila": len(fila), "versao": VERSAO})
+        ma = re.fullmatch(r"/api/anexos/([0-9a-f]{16})", path)
+        if ma:   # abre o arquivo para conferir antes de aprovar (ou depois, pelo histórico)
+            a = achar_anexo(ma.group(1))
+            try:
+                with open(caminho_anexo(a), "rb") as f:
+                    dados = f.read()
+            except (OSError, TypeError):
+                return self._envia(404, {"erro": "Arquivo não encontrado."})
+            self.send_response(200)
+            self.send_header("Content-Type", ANEXO_TIPOS[a["ext"]][0])
+            self.send_header("Content-Length", str(len(dados)))
+            self.send_header("Content-Disposition", "inline; filename*=UTF-8''" + urllib.parse.quote(a["nome"]))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(dados)
+            return None
         if path == "/api/whatsapp/estado":
             return self._envia(200, evolution_estado())
         if path == "/api/mensagens":
@@ -3181,6 +3311,15 @@ class H(BaseHTTPRequestHandler):
                     continue
                 r, erro = criar_rascunho(str(it.get("lead_id") or ""), it.get("texto"), it.get("tipo") or "primeiro",
                                          it.get("modelo"), it.get("motivo") or "", it.get("origem") or "agente")
+                if r and isinstance(it.get("anexo"), dict):   # {"nome", "base64"}: falhou, o rascunho não fica
+                    codigo, corpo = anexar(r["id"], it["anexo"].get("nome"), it["anexo"].get("base64"))
+                    if codigo != 200:
+                        with lock:
+                            rascunhos.pop(r["id"], None)
+                            salvar_rascunhos()
+                        r, erro = None, corpo["erro"]
+                    else:
+                        r = rascunhos[r["id"]]
                 (criados.append(rascunho_publico(r)) if r else erros.append({"lead_id": it.get("lead_id"), "erro": erro}))
             return self._envia(200 if criados or not erros else 400, {"criados": criados, "erros": erros})
         if path == "/api/rascunhos/gerar":
@@ -3194,6 +3333,12 @@ class H(BaseHTTPRequestHandler):
                 n = 10
             criados, erros = gerar_rascunhos(tipo, n, str(d.get("cidade") or ""), bool(d.get("sem_site")), bool(d.get("com_site")))
             return self._envia(200, {"criados": [rascunho_publico(r) for r in criados], "erros": erros})
+        ma = re.fullmatch(r"/api/rascunhos/([0-9a-f]{12})/anexo", path)
+        if ma:
+            if int(self.headers.get("Content-Length") or 0) > ANEXO_MAX * 4 // 3 + 64 * 1024:
+                return self._envia(413, {"erro": "O arquivo passa de 10 MB."})
+            d = self._corpo()
+            return self._envia(*anexar(ma.group(1), d.get("nome"), d.get("base64")))
         m = re.fullmatch(r"/api/rascunhos/([0-9a-f]{12})/(descartar|enviar)", path)
         if m:
             if m.group(2) == "descartar":
@@ -3202,7 +3347,10 @@ class H(BaseHTTPRequestHandler):
                     if not r or r["estado"] != "pendente":
                         return self._envia(404, {"erro": "Rascunho não encontrado ou já resolvido."})
                     r["estado"], r["resolvido_em"] = "descartado", time.time()
+                    a = r.pop("anexo", None)
                     salvar_rascunhos()
+                if a:
+                    _apaga_anexo(a)
                 return self._envia(200, rascunho_publico(r))
             if not self._do_navegador():
                 return self._envia(403, {"erro": MSG_SO_NAVEGADOR})
@@ -3430,6 +3578,9 @@ class H(BaseHTTPRequestHandler):
         self._envia(200, config)
 
     def do_DELETE(self):
+        ma = re.fullmatch(r"/api/rascunhos/([0-9a-f]{12})/anexo", self._rota())
+        if ma:
+            return self._envia(*tirar_anexo(ma.group(1)))
         mp = re.fullmatch(r"/api/projetos/([0-9a-f]{10})", self._rota())
         if mp:
             return self._envia(*apagar_projeto(mp.group(1)))

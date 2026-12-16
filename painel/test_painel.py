@@ -3,7 +3,7 @@
 A Evolution API é simulada no formato real da v2.3.8 e os dados vão para uma pasta
 temporária: nada é lido nem gravado em painel/dados.
 Rodar: python3 painel/test_painel.py"""
-import datetime, importlib.util, json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request, zipfile
+import base64, datetime, importlib.util, json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request, zipfile
 from http.server import ThreadingHTTPServer
 
 _spec = importlib.util.spec_from_file_location(
@@ -17,12 +17,13 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "ARQ_RASC", "evolution_request", "avisar", "fora_horario")}
+        self._orig = {n: getattr(srv, n) for n in ("ARQ_MSGS", "ARQ_LEADS", "ARQ_CONFIG", "ARQ_BLOQ", "ARQ_RASC", "DIR_ANEXOS", "evolution_request", "avisar", "fora_horario")}
         self.avisos = []
         srv.avisar = lambda titulo, texto: self.avisos.append(titulo)
         srv.fora_horario = lambda agora=None: None   # os testes de envio rodam em qualquer dia e hora   # nada de aviso de verdade na área de trabalho
         srv.ARQ_MSGS, srv.ARQ_LEADS, srv.ARQ_CONFIG, srv.ARQ_BLOQ, srv.ARQ_RASC = (
             os.path.join(self.tmp, n) for n in ("m.json", "l.json", "c.json", "b.json", "r.json"))
+        srv.DIR_ANEXOS = os.path.join(self.tmp, "anexos")
         srv.leads.clear(); srv.mensagens.clear(); srv.whatsapp_envios_ativos.clear(); srv.bloqueados.clear()
         srv.rascunhos.clear()
         srv.config.clear(); srv.config.update(json.loads(json.dumps(srv.CONFIG_PADRAO)))
@@ -44,7 +45,7 @@ class Base(unittest.TestCase):
                 return {"instance": {"state": "open"}}
             if path.startswith("/chat/whatsappNumbers"):   # números terminados em 0 não têm WhatsApp
                 return [{"number": x, "exists": not x.endswith("0"), "jid": f"{x}@s.whatsapp.net"} for x in body["numbers"]]
-            if path.startswith("/message/sendText"):
+            if path.startswith(("/message/sendText", "/message/sendMedia")):
                 return envio(body) if envio else {"key": {"id": f"K{len(self.chamadas)}"}, "status": "PENDING"}
             w = (body or {}).get("where")
             if w is None:
@@ -322,6 +323,65 @@ class LimiteDiario(ServidorHTTP):
         self.passa_tempo(120)
         c, r = self.envia("D")                                    # prospecção continua barrada
         self.assertEqual(c, 429); self.assertIn("Limite de 1", r["erro"])
+
+    def test_anexo_em_resposta(self):
+        b64 = lambda b: base64.b64encode(b).decode()
+        pdf = b"%PDF-1.4 proposta de teste"
+        r, _ = srv.criar_rascunho("B", "Segue a proposta", "resposta", None, "Pediu proposta", "agente")
+        url = f"/api/rascunhos/{r['id']}/anexo"
+        # o agente pode anexar (quem envia continua sendo a página); nome limpo, tipo pelos bytes
+        c, x = self.req("POST", url, {"nome": "../pasta/Proposta X.PDF", "base64": "data:application/pdf;base64," + b64(pdf)}, navegador=False)
+        self.assertEqual((c, x["anexo"]["nome"], x["anexo"]["ext"], x["anexo"]["tamanho"]), (200, "Proposta X.pdf", "pdf", len(pdf)))
+        aid = x["anexo"]["id"]
+        self.assertEqual(self.req("POST", url, {"nome": "virus.pdf", "base64": b64(b"MZ\x90\x00")})[0], 415)
+        self.assertEqual(self.req("POST", url, {"nome": "x.pdf", "base64": "@@@"})[0], 400)
+        ant, srv.ANEXO_MAX = srv.ANEXO_MAX, 10
+        try:
+            self.assertEqual(self.req("POST", url, {"nome": "x.pdf", "base64": b64(pdf)})[0], 413)
+        finally:
+            srv.ANEXO_MAX = ant
+        self.assertEqual(srv.rascunhos[r["id"]]["anexo"]["id"], aid)          # erros não trocam o anexo
+        with urllib.request.urlopen(self.base + f"/api/anexos/{aid}") as f:   # abrir para conferir
+            self.assertEqual((f.headers["Content-Type"], f.read()), ("application/pdf", pdf))
+        # enviar continua só pela página
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{r['id']}/enviar", {"confirmado": True}, navegador=False)[0], 403)
+        c, corpo = self.req("POST", f"/api/rascunhos/{r['id']}/enviar", {"confirmado": True})
+        self.assertEqual(c, 200, corpo)
+        path, body = self.chamadas[-1]
+        self.assertTrue(path.startswith("/message/sendMedia/"))
+        self.assertEqual((body["mediatype"], body["mimetype"], body["fileName"], body["caption"], base64.b64decode(body["media"])),
+                         ("document", "application/pdf", "Proposta X.pdf", "Segue a proposta", pdf))
+        m = next(m for m in srv.mensagens.values() if m["lead_id"] == "B")
+        self.assertEqual(m["anexo"]["nome"], "Proposta X.pdf")
+        self.assertTrue(any("com o arquivo Proposta X.pdf" in e["txt"] for e in srv.leads["B"]["historico"]))
+        self.assertEqual(self.req("GET", "/api/envio")[1]["enviados_hoje"], 0)  # resposta com arquivo não entra no limite
+        with urllib.request.urlopen(self.base + f"/api/anexos/{aid}") as f:   # continua no histórico
+            self.assertEqual(f.status, 200)
+        # primeiro contato e follow-up não levam arquivo
+        r2, _ = srv.criar_rascunho("C", "Oi C", "primeiro", None, "", "agente")
+        c, x = self.req("POST", f"/api/rascunhos/{r2['id']}/anexo", {"nome": "a.pdf", "base64": b64(pdf)})
+        self.assertEqual(c, 400); self.assertIn("só vai em resposta", x["erro"])
+        c, x = self.req("POST", "/api/whatsapp/enviar", {"lead_id": "C", "texto": "Oi"})   # sem confirmar nada muda
+        self.assertNotEqual(c, 200)
+        # criar já com anexo; anexo ruim não deixa o rascunho
+        png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+        c, x = self.req("POST", "/api/rascunhos", {"itens": [
+            {"lead_id": "D", "tipo": "resposta", "texto": "Oi D, segue a foto", "anexo": {"nome": "foto.png", "base64": b64(png)}},
+            {"lead_id": "E", "tipo": "resposta", "texto": "Oi E", "anexo": {"nome": "a.exe", "base64": b64(b"MZ")}}]}, navegador=False)
+        self.assertEqual(x["criados"][0]["anexo"]["ext"], "png")
+        self.assertEqual([e["lead_id"] for e in x["erros"]], ["E"])
+        self.assertFalse(any(r["lead_id"] == "E" for r in srv.rascunhos.values()))
+        # remover e descartar apagam o arquivo
+        rd = x["criados"][0]
+        arq = srv.caminho_anexo(rd["anexo"])
+        self.assertTrue(os.path.exists(arq))
+        c, x = self.req("DELETE", f"/api/rascunhos/{rd['id']}/anexo")
+        self.assertEqual((c, x.get("anexo")), (200, None)); self.assertFalse(os.path.exists(arq))
+        self.req("POST", f"/api/rascunhos/{rd['id']}/anexo", {"nome": "f.png", "base64": b64(png)})
+        arq = srv.caminho_anexo(srv.rascunhos[rd["id"]]["anexo"])
+        self.req("POST", f"/api/rascunhos/{rd['id']}/descartar")
+        self.assertFalse(os.path.exists(arq))
+        self.assertEqual(srv._texto_evo({"message": {"documentMessage": {"fileName": "contrato.pdf"}}}), "[arquivo: contrato.pdf]")
 
     def test_um_envio_por_vez(self):
         srv.whatsapp_envios_ativos.add("Z")
