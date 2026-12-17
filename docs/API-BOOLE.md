@@ -18,7 +18,7 @@ Contrato entre o painel CRM (ARAGON) e o n8n do projeto BOOLE. Este arquivo vale
 
 ## Rotas liberadas
 
-Só estas quatro. Qualquer outra rota ou método pelo listener do BOOLE devolve **403**, mesmo com token válido. Isso inclui WhatsApp, envio, rascunhos, anexos, configurações e a própria página do painel: **o n8n não envia mensagem pelo CRM.**
+Só estas seis. Qualquer outra rota ou método pelo listener do BOOLE devolve **403**, mesmo com token válido. Isso inclui WhatsApp, envio, listar, editar, descartar ou aprovar rascunhos, anexos, configurações e a própria página do painel: **o n8n prepara rascunhos, mas não envia mensagem pelo CRM.** O envio só sai pelo clique do dono em **Aprovar envios**.
 
 | Método | Rota | Uso |
 |---|---|---|
@@ -26,14 +26,16 @@ Só estas quatro. Qualquer outra rota ou método pelo listener do BOOLE devolve 
 | `GET` | `/api/leads/<id>` | Um lead, com histórico |
 | `PATCH` | `/api/leads/<id>` | Grava a auditoria do lead (só o campo `auditoria`) |
 | `POST` | `/api/leads` | Cria um lead (ex.: vindo da landing page) |
+| `GET` | `/api/candidatos?tipo=primeiro&n=N` | Leads prontos para o primeiro contato, por prioridade |
+| `POST` | `/api/rascunhos` | Cria rascunhos para o dono aprovar (não envia) |
 
 ## Códigos de erro
 
 | Código | Quando |
 |---|---|
-| 400 | JSON inválido, campo fora do formato (a mensagem em `erro` diz qual) |
+| 400 | JSON inválido, campo fora do formato (a mensagem em `erro` diz qual), ou `POST /api/rascunhos` com `anexo`, com mais de 30 itens ou sem nenhum rascunho criado |
 | 401 | Sem `X-Boole-Token`, token errado, ou CRM sem `BOOLE_TOKEN` configurado |
-| 403 | Rota fora da lista acima, ou `PATCH` com algum campo além de `auditoria` |
+| 403 | Rota fora da lista acima, `PATCH` com algum campo além de `auditoria`, candidatos com `tipo` diferente de `primeiro`, ou rascunho com `tipo` diferente de `primeiro` e `resposta` |
 | 404 | Lead não existe |
 | 409 | `POST /api/leads` com número já cadastrado em outro lead (vem `lead_id` do existente) ou número bloqueado (pediu para não receber mensagens) |
 
@@ -147,6 +149,57 @@ curl -s -X POST -H "X-Boole-Token: $CRM_TOKEN" -H "Content-Type: application/jso
 Resposta 201: o lead criado (`id` começa com `manual-`, `status` `"novo"`). Erros: 400 (nome ou WhatsApp inválido, origem inválida) e 409 (número repetido ou bloqueado).
 
 Campos como `site`, `instagram` e `maps` não são aceitos no POST; o dono completa pela ficha do lead se precisar.
+
+## GET /api/candidatos
+
+Leads em Novo que podem receber o primeiro contato agora, na ordem de prioridade do painel. Já ficam de fora bloqueados, sem WhatsApp, número já abordado e quem tem rascunho pendente.
+
+| Parâmetro | Regra |
+|---|---|
+| `tipo` | Só `primeiro` (padrão, se não vier). Pelo BOOLE, `followup` dá 403. |
+| `n` | Quantos leads. Padrão 20, no máximo 30 (acima disso, devolve 30). |
+
+```bash
+curl -s -H "X-Boole-Token: $CRM_TOKEN" "$CRM_URL/api/candidatos?tipo=primeiro&n=5"
+```
+
+Resposta 200: lista JSON, vazia se não houver candidato. Cada item traz `id`, `nome`, `categoria`, `bairro`, `cidade`, `uf`, `site`, `nota`, `avaliacoes`, `instagram` e `motivo` (por que está na lista). Para a auditoria e os outros campos, use `GET /api/leads/<id>`.
+
+## POST /api/rascunhos
+
+Cria rascunhos que aparecem em **Prospecção → Aprovar envios** como "Preparado pelo BOOLE". **Nada é enviado.** O dono lê, edita, aprova ou descarta cada um, e no envio continuam valendo limite diário, intervalo, horário e bloqueios.
+
+Corpo: `{"itens": [...]}`, com 1 a 30 itens (ou um item só, direto no corpo):
+
+| Campo | Regra |
+|---|---|
+| `lead_id` | Obrigatório. O `id` do lead. |
+| `texto` | Obrigatório, até 2000 caracteres. Não pode ser idêntico ao de outro rascunho pendente. |
+| `tipo` | `"primeiro"` (padrão; lead em Novo) ou `"resposta"` (conversa já aberta). Outro valor: 403. |
+| `motivo` | Opcional, até 300 caracteres. Aparece para o dono ao lado do rascunho. |
+| `modelo` | Opcional. `id` de um modelo de mensagem do painel. |
+| `anexo` | **Não aceito**: a chamada dá 400. |
+| `origem` | Ignorado. O CRM grava sempre `"boole"`. |
+
+```bash
+curl -s -X POST -H "X-Boole-Token: $CRM_TOKEN" -H "Content-Type: application/json" \
+  -d '{"itens": [{"lead_id": "a1b2c3d4e5", "tipo": "primeiro", "texto": "Padaria Exemplo, tudo bem? ...", "motivo": "Auditoria: nota 6,5"}]}' \
+  "$CRM_URL/api/rascunhos"
+```
+
+Resposta 200, com pelo menos um rascunho criado (ou 400, se nenhum foi):
+
+```json
+{
+  "criados": [{"id": "0123456789ab", "lead_id": "a1b2c3d4e5", "tipo": "primeiro", "origem": "boole", "estado": "pendente", "texto": "...", "motivo": "..."}],
+  "erros": [{"lead_id": "f6g7h8", "erro": "Já existe um rascunho pendente para este lead."}]
+}
+```
+
+- **Confira `erros` mesmo com 200:** cada item é validado sozinho. Motivos comuns: lead fora de Novo, número bloqueado, sem WhatsApp ou já abordado, rascunho pendente para o mesmo lead, texto repetido.
+- `anexo`, `tipo` não liberado ou mais de 30 itens recusam a **chamada inteira**, com `{"erro": "..."}`, e nenhum rascunho é criado.
+- Antes de criar um `primeiro`, o CRM pode perguntar ao WhatsApp se o número existe (sem mandar mensagem). Use um tempo limite de pelo menos 60 s no n8n.
+- Cada lead tem no máximo um rascunho pendente; o painel guarda até 200 pendentes no total.
 
 ## Teste rápido de dentro da rede do BOOLE
 

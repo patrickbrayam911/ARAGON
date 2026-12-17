@@ -480,7 +480,9 @@ class Boole(ServidorHTTP):
 
     def test_rotas_fora_da_lista_403(self):
         for metodo, path, corpo in [("POST", "/api/whatsapp/enviar", {"lead_id": "A", "texto": "Oi", "confirmado": True}),
-                                    ("POST", "/api/rascunhos", {"lead_id": "A", "texto": "Oi"}),
+                                    ("GET", "/api/rascunhos", None), ("POST", "/api/candidatos", {}),
+                                    ("POST", "/api/rascunhos/gerar", {"tipo": "primeiro", "n": 1}),
+                                    ("POST", "/api/rascunhos/", {"lead_id": "A", "texto": "Oi"}),
                                     ("GET", "/api/config", None), ("GET", "/api/leads/A/conversa", None),
                                     ("POST", "/api/leads/lote", {"ids": ["A"], "status": "fechado"}),
                                     ("POST", "/api/bloqueados", {"lead_id": "A"}), ("DELETE", "/api/leads/A", None),
@@ -497,6 +499,72 @@ class Boole(ServidorHTTP):
         self.assertEqual(self.rb("GET", "/api/leads/nao-existe")[0], 404)
         c, l = self.rb("POST", "/api/leads", {"nome": "Landing", "whatsapp": "(48) 99777-1234", "origem": "landing"})
         self.assertEqual((c, l["origem"]), (201, "landing"))
+
+    def test_candidatos_so_primeiro_e_ate_30(self):
+        c, ls = self.rb("GET", "/api/candidatos?tipo=primeiro&n=3")
+        self.assertEqual((c, len(ls)), (200, 3))
+        self.assertEqual(self.rb("GET", "/api/candidatos")[0], 200)   # sem tipo vale primeiro
+        self.assertEqual(self.rb("GET", "/api/candidatos?tipo=followup")[0], 403)
+        self.assertEqual(self.rb("GET", "/api/candidatos?tipo=followup&tipo=primeiro")[0], 403)
+        self.assertEqual(self.rb("GET", "/api/candidatos?tipo=primeiro", token="x")[0], 401)
+        for i in range(40):
+            srv.leads[f"N{i}"] = lead(f"N{i}", whatsapp=f"55489922{i:05d}")
+        self.assertEqual(len(self.rb("GET", "/api/candidatos?tipo=primeiro&n=100")[1]), 30)
+        self.assertEqual(len(self.req("GET", "/api/candidatos?tipo=primeiro&n=40")[1]), 40)   # no painel, como antes
+        self.assertEqual(self.req("GET", "/api/candidatos?tipo=followup")[0], 200)
+
+    def test_rascunho_pelo_boole(self):
+        c, r = self.rb("POST", "/api/rascunhos", {"itens": [{"lead_id": "A", "texto": "Oi A", "origem": "painel"}]})
+        self.assertEqual((c, r["erros"]), (200, []))
+        self.assertEqual((r["criados"][0]["origem"], r["criados"][0]["tipo"]), ("boole", "primeiro"))
+        self.assertEqual([(x["lead_id"], x["origem"]) for x in self.req("GET", "/api/rascunhos")[1]], [("A", "boole")])
+        srv.leads["B"]["status"] = "respondeu"
+        c, r = self.rb("POST", "/api/rascunhos", {"lead_id": "B", "texto": "Oi B", "tipo": "resposta"})   # sem itens
+        self.assertEqual((c, r["criados"][0]["origem"]), (200, "boole"))
+        self.assertEqual(self.rb("POST", "/api/rascunhos", {"lead_id": "C", "texto": "Oi"}, token=None)[0], 401)
+        # fora do BOOLE, ninguém se passa por ele
+        _, r = self.req("POST", "/api/rascunhos", {"lead_id": "D", "texto": "Oi D", "origem": "boole"})
+        self.assertEqual(r["criados"][0]["origem"], "agente")
+        self.assertEqual(srv.mensagens, {})
+
+    def test_rascunho_pelo_boole_recusas(self):
+        ok = {"lead_id": "A", "texto": "Oi A"}
+        anexo = {"nome": "a.pdf", "base64": "JVBERi0="}
+        for corpo, codigo in [({"itens": [ok, {"lead_id": "B", "texto": "Oi B", "anexo": anexo}]}, 400),
+                              ({"itens": [ok | {"tipo": "resposta", "anexo": None}]}, 400), (ok | {"anexo": anexo}, 400),
+                              ({"itens": [ok], "anexo": anexo}, 400),
+                              ({"itens": [ok, {"lead_id": "B", "texto": "Oi B", "tipo": "followup"}]}, 403),
+                              ({"itens": [ok | {"tipo": "outro"}]}, 403), ({"itens": [ok] * 31}, 400),
+                              ({"itens": []}, 400), ({"itens": [ok, "x"]}, 400), ({"itens": ok}, 400), ([ok], 400)]:
+            self.assertEqual(self.rb("POST", "/api/rascunhos", corpo)[0], codigo, corpo)
+            self.assertEqual(srv.rascunhos, {}, corpo)   # a chamada inteira é recusada
+        self.assertFalse(os.path.exists(srv.DIR_ANEXOS))
+
+    def test_rascunho_pelo_boole_passa_por_pode_rascunho(self):
+        srv.leads["B"]["status"] = "contatado"
+        srv.bloquear(srv.leads["C"]["whatsapp"], "Pediu para parar", srv.leads["C"])
+        srv.leads["D"]["whatsapp"] = "5548991110000"   # a Evolution simulada diz que não tem WhatsApp
+        c, r = self.rb("POST", "/api/rascunhos", {"itens": [{"lead_id": i, "texto": f"Oi {i}"} for i in "BCDX"]})
+        self.assertEqual((c, r["criados"]), (400, []))
+        erros = {e["lead_id"]: e["erro"] for e in r["erros"]}
+        self.assertIn("só para leads em Novo", erros["B"]); self.assertIn("bloqueado", erros["C"])
+        self.assertIn("não tem WhatsApp", erros["D"]); self.assertIn("não encontrado", erros["X"])
+
+    def test_boole_nao_envia_nem_fingindo_ser_o_navegador(self):
+        _, r = self.rb("POST", "/api/rascunhos", {"lead_id": "A", "texto": "Oi A"})
+        rid = r["criados"][0]["id"]
+        for metodo, path in [("POST", f"/api/rascunhos/{rid}/enviar"), ("POST", f"/api/rascunhos/{rid}/descartar"),
+                             ("POST", f"/api/rascunhos/{rid}/anexo"), ("PATCH", f"/api/rascunhos/{rid}"),
+                             ("POST", "/api/whatsapp/enviar"), ("POST", f"/api/rascunhos?x=/api/rascunhos/{rid}/enviar")]:
+            q = urllib.request.Request(self.base_boole + path, json.dumps({"confirmado": True, "lead_id": "A", "texto": "Oi"}).encode(),
+                                       {"Content-Type": "application/json", "X-Boole-Token": self.TOKEN,
+                                        "Sec-Fetch-Site": "same-origin", "Origin": f"http://localhost:{srv.PORT}"}, method=metodo)
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(q)
+            with e.exception:
+                self.assertEqual(e.exception.code, 400 if "?" in path else 403, path)   # com ?, é só a criação (já pendente)
+        self.assertEqual((srv.mensagens, srv.rascunhos[rid]["estado"]), ({}, "pendente"))
+        self.assertFalse([p for p, _ in self.chamadas if p.startswith("/message/")])
 
     def test_patch_pelo_boole_so_aceita_auditoria(self):
         self.assertEqual(self.rb("PATCH", "/api/leads/A", {"status": "fechado"})[0], 403)

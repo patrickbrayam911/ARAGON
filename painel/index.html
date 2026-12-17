@@ -1413,7 +1413,7 @@ VIEWS.aprovar = async () => {
         <div class="muted sm" style="margin-bottom:10px">${esc([r.lead.categoria, r.lead.bairro, r.lead.cidade].filter(Boolean).join(" · "))}</div>
         <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:14px">
           <span class="pill nodot">${TIPO_RASC[r.tipo]||r.tipo}</span>
-          <span class="pill nodot">${r.origem==="agente"?"Preparado pelo agente":"Gerado pelo modelo"}</span>
+          <span class="pill nodot">${{agente:"Preparado pelo agente",boole:"Preparado pelo BOOLE"}[r.origem]||"Gerado pelo modelo"}</span>
           ${r.motivo?`<span class="pill nodot">${esc(r.motivo)}</span>`:""}
           ${pillPrazo(r.prazo)}
           ${r.lead.maps?`<a class="pill nodot" href="${esc(r.lead.maps)}" target="_blank" rel="noopener">Ver no Maps</a>`:""}

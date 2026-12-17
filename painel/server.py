@@ -40,12 +40,13 @@ def carregar_env_local():
 carregar_env_local()
 PORT = int(os.environ.get("PAINEL_PORT", "8090"))
 # Acesso do n8n do BOOLE (docs/API-BOOLE.md): listener extra no gateway da rede Docker dele,
-# com token e só as rotas de leads. Sem BOOLE_TOKEN no ambiente, esse listener não sobe.
+# com token e só as rotas de leads, candidatos e criação de rascunho. Sem BOOLE_TOKEN no ambiente, esse listener não sobe.
 BOOLE_IP = os.environ.get("BOOLE_IP", "172.30.0.1")
+BOOLE_MAX_ITENS = 30       # candidatos por consulta e rascunhos por chamada pelo listener do BOOLE
 BOOLE_TENTA_A_CADA = 30   # s entre tentativas de bind enquanto a rede Docker do BOOLE não existe
 AUDITORIA_LINK = "https://maquina.exemplo.ts.net:8443/webhook/auditoria/"
 ORIGENS_LEAD = ("scraping", "landing")
-VERSAO = "1.4.0"   # mudou? registre no CHANGELOG.md
+VERSAO = "1.5.0"   # mudou? registre no CHANGELOG.md
 DADOS = os.path.join(HERE, "dados")
 DIR_BUSCAS = os.path.join(DADOS, "buscas")
 ARQ_LEADS = os.path.join(DADOS, "leads.json")
@@ -1834,6 +1835,7 @@ def agendador():
 # as mesmas travas da fila (enviar_whatsapp). Assim um agente automatiza tudo até a porta.
 RASC_MAX_PENDENTES = 200
 RASC_GUARDAR = 30 * 86400      # rascunhos já resolvidos somem depois de 30 dias
+ORIGENS_RASC = ("agente", "painel", "boole")   # boole: só o listener do BOOLE grava (do_POST)
 TIPOS_RASC = ("primeiro", "followup", "resposta")   # resposta: continuar uma conversa já aberta
 TIPOS_GERAR = ("primeiro", "followup")               # candidatos e geração por modelo
 STATUS_CONVERSA = ("novo", "contatado", "respondeu", "reuniao", "proposta", "fechado")   # quem pode receber uma resposta (cliente incluso)
@@ -2129,7 +2131,7 @@ def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="
         t = next((t for t in config.get("templates", []) if t["id"] == modelo), None)
         rid = uuid.uuid4().hex[:12]
         rascunhos[rid] = {"id": rid, "lead_id": lid, "texto": texto, "tipo": tipo, "modelo": t["id"] if t else None,
-                          "motivo": str(motivo or motivo_lead(l))[:300], "origem": origem if origem in ("agente", "painel") else "agente",
+                          "motivo": str(motivo or motivo_lead(l))[:300], "origem": origem if origem in ORIGENS_RASC else "agente",
                           "estado": "pendente", "criado_em": agora}
         salvar_rascunhos()
         return rascunhos[rid], None
@@ -2145,6 +2147,23 @@ ANEXO_TIPOS = {"pdf": ("application/pdf", "document", b"%PDF-"),
                "png": ("image/png", "image", b"\x89PNG\r\n\x1a\n")}
 MSG_ANEXO_SO_RESPOSTA = ("Arquivo só vai em resposta, numa conversa que o lead já começou. "
                          "No primeiro contato e no follow-up, mande só texto.")
+
+
+def validar_rascunhos_boole(d):
+    """Regras extras de POST /api/rascunhos pelo listener do BOOLE: recusa a chamada inteira, antes de
+    criar qualquer rascunho. Devolve (código HTTP, corpo) ou None. O resto é com criar_rascunho."""
+    if not isinstance(d, dict):
+        return 400, {"erro": "O corpo deve ser um objeto JSON."}
+    itens = d.get("itens", [d])
+    if not isinstance(itens, list) or not itens or not all(isinstance(it, dict) for it in itens):
+        return 400, {"erro": "itens deve ser uma lista de objetos, com pelo menos um."}
+    if len(itens) > BOOLE_MAX_ITENS:
+        return 400, {"erro": f"Até {BOOLE_MAX_ITENS} rascunhos por chamada."}
+    if "anexo" in d or any("anexo" in it for it in itens):
+        return 400, {"erro": "Pelo BOOLE, rascunho não aceita anexo."}
+    if any((it.get("tipo") or "primeiro") not in ("primeiro", "resposta") for it in itens):
+        return 403, {"erro": "Pelo BOOLE, o rascunho só pode ser do tipo primeiro ou resposta."}
+    return None
 
 
 def caminho_anexo(a):
@@ -3181,7 +3200,9 @@ class H(BaseHTTPRequestHandler):
         rota = self._rota()
         lead = re.fullmatch(r"/api/leads/[\w-]+", rota)
         if not ((self.command == "GET" and (rota == "/api/leads" or lead))
-                or (self.command == "PATCH" and lead) or (self.command == "POST" and rota == "/api/leads")):
+                or (self.command == "PATCH" and lead) or (self.command == "POST" and rota == "/api/leads")
+                or (self.command == "GET" and rota == "/api/candidatos")
+                or (self.command == "POST" and rota == "/api/rascunhos")):   # só cria; enviar fica de fora
             return 403, {"erro": "Rota não liberada para o BOOLE. Veja docs/API-BOOLE.md."}
         return None
 
@@ -3252,6 +3273,10 @@ class H(BaseHTTPRequestHandler):
             tipo = q.get("tipo", "primeiro")
             if tipo not in TIPOS_GERAR:
                 return self._envia(400, {"erro": "Tipo inválido: use primeiro ou followup."})
+            if getattr(self.server, "boole", False):
+                if tipo != "primeiro":
+                    return self._envia(403, {"erro": "Pelo BOOLE, só candidatos de tipo=primeiro."})
+                n = min(n, BOOLE_MAX_ITENS)
             return self._envia(200, candidatos(tipo, n, q.get("cidade", ""), q.get("sem_site") in ("1", "true"),
                                               q.get("com_site") in ("1", "true")))
         if path == "/api/desempenho":
@@ -3368,7 +3393,14 @@ class H(BaseHTTPRequestHandler):
             msgs_acordar.set()
             return self._envia(202, {"ok": True})
         if path == "/api/rascunhos":
-            d = self._corpo()
+            boole = getattr(self.server, "boole", False)
+            try:
+                d = self._corpo()
+            except ValueError:
+                return self._envia(400, {"erro": "JSON inválido."})
+            erro = validar_rascunhos_boole(d) if boole else None
+            if erro:
+                return self._envia(*erro)
             itens = d.get("itens") if isinstance(d.get("itens"), list) else [d]
             conferir_antes([str(it.get("lead_id") or "") for it in itens[:100] if isinstance(it, dict) and it.get("tipo") != "resposta"])
             criados, erros = [], []
@@ -3376,7 +3408,8 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(it, dict):
                     continue
                 r, erro = criar_rascunho(str(it.get("lead_id") or ""), it.get("texto"), it.get("tipo") or "primeiro",
-                                         it.get("modelo"), it.get("motivo") or "", it.get("origem") or "agente")
+                                         it.get("modelo"), it.get("motivo") or "",
+                                         "boole" if boole else "painel" if it.get("origem") == "painel" else "agente")
                 if r and isinstance(it.get("anexo"), dict):   # {"nome", "base64"}: falhou, o rascunho não fica
                     codigo, corpo = anexar(r["id"], it["anexo"].get("nome"), it["anexo"].get("base64"))
                     if codigo != 200:

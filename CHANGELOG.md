@@ -4,6 +4,12 @@ Cada versão lista o que mudou para quem usa o painel. A versão instalada apare
 
 Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh reiniciar` no Linux, ou feche e abra o `python3 painel/server.py`). Seus dados em `painel/dados/` não mudam.
 
+## [1.5.0] - 2026-12-17
+
+### Rascunhos preparados pelo BOOLE
+- **O BOOLE prepara, você aprova:** o n8n agora pode consultar os leads prontos para o primeiro contato e deixar a mensagem como rascunho. Em Aprovar envios, ele aparece como "Preparado pelo BOOLE".
+- **Nada de envio:** o acesso do BOOLE não envia, não aprova, não edita e não anexa arquivo. Follow-up também fica de fora. Limite diário, intervalo, horário e bloqueios continuam iguais. Contrato em `docs/API-BOOLE.md`.
+
 ## [1.4.0] - 2026-12-16
 
 ### Auditorias do BOOLE
