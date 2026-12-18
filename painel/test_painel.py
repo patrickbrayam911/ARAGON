@@ -639,6 +639,22 @@ class AgenteBoole(BooleBase):
         self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})
         self.assertNotIn("conversa_com", srv.leads["C"])
 
+    def test_lead_da_landing_entra_na_conversa_do_agente(self):
+        c, l = self.rb("POST", "/api/leads", {"nome": "Clínica Teste", "whatsapp": "(48) 99999-0001", "origem": "landing"})
+        self.assertEqual(c, 201)
+        _, r = self.rascunho(l["id"], "Oi, tudo bem? Aqui é o Patrick, da ASTRO.")
+        self.assertEqual(len(r["criados"]), 1)
+        rid = r["criados"][0]["id"]
+        self.ligado()
+        srv.rascunhos[rid]["criado_em"] -= srv.AGENTE_ESPERA
+        self.assertIsNone(srv.ciclo_agente())   # a primeira mensagem para a landing não sai sozinha
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True})[0], 200)
+        self.assertEqual(srv.leads[l["id"]]["conversa_com"], "boole")
+        self.assertTrue(any("pediu contato pela landing page" in h["txt"] for h in srv.leads[l["id"]]["historico"]))
+        # lead da landing que já recebeu mensagem e voltou para o Patrick não entra de novo
+        srv.leads[l["id"]]["conversa_com"] = "patrick"
+        self.assertIn("está com o Patrick", self.rascunho(l["id"])[1]["erros"][0]["erro"])
+
     def test_resposta_do_agente_so_na_conversa_dele(self):
         srv.leads["B"]["status"] = "respondeu"
         _, r = self.rascunho("B")

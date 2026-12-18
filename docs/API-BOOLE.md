@@ -209,7 +209,7 @@ Resposta 200, com pelo menos um rascunho criado (ou 400, se nenhum foi):
 - `anexo`, `tipo` não liberado ou mais de 30 itens recusam a **chamada inteira**, com `{"erro": "..."}`, e nenhum rascunho é criado.
 - Antes de criar um `primeiro`, o CRM pode perguntar ao WhatsApp se o número existe (sem mandar mensagem). Use um tempo limite de pelo menos 60 s no n8n.
 - Cada lead tem no máximo um rascunho pendente; o painel guarda até 200 pendentes no total.
-- `tipo: "resposta"` só para lead com `conversa_com == "boole"` e com menos de 8 mensagens do agente nesta conversa. Fora disso, o item volta em `erros`.
+- `tipo: "resposta"` só para lead com `conversa_com == "boole"` (ou lead da landing ainda sem mensagem, veja abaixo) e com menos de 8 mensagens do agente nesta conversa. Fora disso, o item volta em `erros`.
 
 ## Agente qualificador
 
@@ -217,7 +217,7 @@ Um agente por conversa. O CRM guarda quem responde ao lead em `conversa_com` e a
 
 | Regra | Como funciona |
 |---|---|
-| Começo | Quando o dono aprova um rascunho `primeiro` do BOOLE, o lead passa para `conversa_com: "boole"`. Primeiro contato feito pelo painel não passa. |
+| Começo | Quando o dono aprova um rascunho `primeiro` do BOOLE, o lead passa para `conversa_com: "boole"`. Primeiro contato feito pelo painel não passa. **Landing page:** lead com `origem: "landing"` que ainda não recebeu nenhuma mensagem aceita um rascunho `resposta` do BOOLE; quando o dono o aprova, o lead também passa para `"boole"`. Essa primeira mensagem nunca sai pelo envio automático. |
 | Volta para o Patrick | Quando ele responde pelo painel (rascunho que não é do BOOLE), quando aparece na conversa mensagem dele que não saiu pelo CRM (escrita no celular), com `qualificacao.fim: true`, com `pediu_parar: true` ou pelo botão na ficha do lead. Depois disso o agente não cria mais `resposta` nem grava `qualificacao` neste lead. Só o dono devolve a conversa ao agente. |
 | Por conversa | No máximo 8 mensagens do agente desde que a conversa passou para ele. A 9ª é recusada (ao criar o rascunho e ao enviar). Passe a conversa com `fim: true` antes disso. |
 | Por dia | No máximo 20 respostas do agente por dia, separadas do limite de primeiro contato. A 21ª espera o dia seguinte (o rascunho fica pendente). |

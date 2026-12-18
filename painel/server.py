@@ -1637,6 +1637,7 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
     if anexo and (followup or not resposta):
         return (400, {"erro": MSG_ANEXO_SO_RESPOSTA})
     do_agente = origem == "boole" and resposta and not followup
+    landing = False
     midia = None
     if anexo:
         try:
@@ -1676,6 +1677,7 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
         if bloqueio:
             return (429, {"erro": bloqueio, "envio": estado_envio()})
         if do_agente:   # resposta escrita pelo agente do BOOLE: limites próprios (por conversa e por dia)
+            landing = not com_boole(l) and landing_inicial(l)
             erro = bloqueio_agente(l)
             if erro:
                 return erro
@@ -1705,7 +1707,7 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
                                   "status": "", "status_em": agora, "chat_jid": None, "respostas": [],
                                   "verificado_em": 0, "incerto": True, "followup": followup, "resposta": resposta} | modelo | anexo_reg | marca
                 salvar_mensagens()
-                dono_da_conversa(l, origem, followup, resposta)
+                dono_da_conversa(l, origem, followup, resposta, landing)
                 registrar(l, "nota", ("Follow-up" if followup else "Resposta" if resposta else "Envio") +
                           (f" com o arquivo {anexo['nome']}" if anexo else "") +
                           " pelo WhatsApp com resultado incerto (sem resposta da Evolution API)")
@@ -1728,7 +1730,7 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
                       (f", com o arquivo {anexo['nome']}" if anexo else "") +
                       (" (escrita pelo agente do BOOLE, envio automático)" if do_agente and auto else
                        " (escrita pelo agente do BOOLE)" if do_agente else ""))
-            dono_da_conversa(l, origem, followup, resposta)
+            dono_da_conversa(l, origem, followup, resposta, landing)
             if resposta and l.get("retorno") and l["retorno"] <= _hoje():   # o retorno combinado foi feito
                 l.pop("retorno"); l.pop("retorno_nota", None)
             if l["status"] == "novo" and config.get("auto_contatado", True):
@@ -1777,11 +1779,24 @@ def passar_conversa(l, para, motivo):
     return True
 
 
-def dono_da_conversa(l, origem, followup, resposta):
-    """Depois de um envio: primeiro contato do BOOLE entrega a conversa ao agente; resposta que não
-    veio do agente devolve a conversa ao Patrick. Chamar com o lock."""
+def landing_inicial(l):
+    """Lead que pediu contato pela landing page e ainda não recebeu nenhuma mensagem nossa: a primeira
+    resposta do BOOLE (aprovada pelo Patrick) abre a conversa do agente, como um primeiro contato."""
+    if not l or l.get("origem") != "landing":
+        return False
+    with lock:
+        return not any(m["lead_id"] == l["id"] for m in mensagens.values()) and \
+            not any(e["tipo"] == "whatsapp" for e in l.get("historico", []))
+
+
+def dono_da_conversa(l, origem, followup, resposta, landing=False):
+    """Depois de um envio: primeiro contato do BOOLE (ou a primeira resposta a quem veio da landing)
+    entrega a conversa ao agente; resposta que não veio do agente devolve a conversa ao Patrick.
+    Chamar com o lock."""
     if origem == "boole" and not followup and not resposta:
         passar_conversa(l, "boole", "primeiro contato preparado pelo BOOLE")
+    elif landing and origem == "boole" and resposta:
+        passar_conversa(l, "boole", "pediu contato pela landing page")
     elif resposta and origem != "boole" and com_boole(l):
         passar_conversa(l, "patrick", "você respondeu pelo painel")
 
@@ -1801,7 +1816,7 @@ def agente_hoje(agora=None):
 
 def bloqueio_agente(l, agora=None):
     """None se o agente pode mandar mais uma resposta a este lead; senão (código HTTP, corpo)."""
-    if not com_boole(l):
+    if not com_boole(l) and not landing_inicial(l):
         return 409, {"erro": "A conversa com este lead está com o Patrick: o agente não responde mais por ele."}
     if msgs_agente(l["id"], l.get("conversa_com_em") or 0) >= AGENTE_MAX_CONVERSA:
         return 409, {"erro": f"O agente já mandou {AGENTE_MAX_CONVERSA} mensagens nesta conversa. Passe para o Patrick."}
