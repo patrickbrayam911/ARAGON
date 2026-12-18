@@ -433,7 +433,7 @@ class LeadManual(ServidorHTTP):
         self.assertEqual((c, r["lead_id"]), (409, "A"))
 
 
-class Boole(ServidorHTTP):
+class BooleBase(ServidorHTTP):
     """Listener do BOOLE (172.30.0.1 em produção): aqui um ServidorBoole numa porta local temporária."""
     TOKEN = "t" * 64
     LINK = srv.AUDITORIA_LINK + "abc123"
@@ -468,6 +468,9 @@ class Boole(ServidorHTTP):
     def aud(self, **k):
         return {"auditoria": {"nota": 6.5, "link": self.LINK, "gerada_em": 1765900000, "resumo": "Sem site."} | k}
 
+
+
+class Boole(BooleBase):
     def test_sem_token_ou_token_errado_401(self):
         for tok in (None, "", "errado", self.TOKEN[:-1]):
             self.assertEqual(self.rb("GET", "/api/leads", token=tok)[0], 401, tok)
@@ -483,7 +486,8 @@ class Boole(ServidorHTTP):
                                     ("GET", "/api/rascunhos", None), ("POST", "/api/candidatos", {}),
                                     ("POST", "/api/rascunhos/gerar", {"tipo": "primeiro", "n": 1}),
                                     ("POST", "/api/rascunhos/", {"lead_id": "A", "texto": "Oi"}),
-                                    ("GET", "/api/config", None), ("GET", "/api/leads/A/conversa", None),
+                                    ("GET", "/api/config", None), ("GET", "/api/agente", None),
+                                    ("PUT", "/api/agente", {"ligado": True}), ("POST", "/api/rascunhos/x/enviar", {}),
                                     ("POST", "/api/leads/lote", {"ids": ["A"], "status": "fechado"}),
                                     ("POST", "/api/bloqueados", {"lead_id": "A"}), ("DELETE", "/api/leads/A", None),
                                     ("GET", "/", None), ("PUT", "/api/envio", {})]:
@@ -518,7 +522,7 @@ class Boole(ServidorHTTP):
         self.assertEqual((c, r["erros"]), (200, []))
         self.assertEqual((r["criados"][0]["origem"], r["criados"][0]["tipo"]), ("boole", "primeiro"))
         self.assertEqual([(x["lead_id"], x["origem"]) for x in self.req("GET", "/api/rascunhos")[1]], [("A", "boole")])
-        srv.leads["B"]["status"] = "respondeu"
+        srv.leads["B"].update(status="respondeu", conversa_com="boole")
         c, r = self.rb("POST", "/api/rascunhos", {"lead_id": "B", "texto": "Oi B", "tipo": "resposta"})   # sem itens
         self.assertEqual((c, r["criados"][0]["origem"]), (200, "boole"))
         self.assertEqual(self.rb("POST", "/api/rascunhos", {"lead_id": "C", "texto": "Oi"}, token=None)[0], 401)
@@ -598,6 +602,233 @@ class Boole(ServidorHTTP):
         c, l = self.req("POST", "/api/leads", {"nome": "Manual", "whatsapp": "(48) 99777-4321"})
         self.assertEqual((c, l["origem"]), (201, "scraping"))
         self.assertEqual(self.req("POST", "/api/leads", {"nome": "X", "whatsapp": "(48) 99777-5555", "origem": "insta"})[0], 400)
+
+
+class AgenteBoole(BooleBase):
+    """Agente qualificador do BOOLE: um agente por conversa, limites próprios e envio automático só de respostas."""
+
+    def setUp(self):
+        super().setUp()
+        self._orig_estado = srv.evolution_estado
+        self.t = t = time.time()
+        srv.leads["A"].update(status="respondeu", conversa_com="boole", conversa_com_em=t - 3000)
+        self.jid, self.alt = "999@lid", "5548991112222@s.whatsapp.net"
+        self.recentes = [rec("L1", False, self.jid, t - 900, "Quanto fica um site?", self.alt),
+                         rec("E1", True, self.jid, t - 2000, "Oi, vi o perfil de vocês", self.alt)]
+        srv.mensagens["E1"] = {"id": "E1", "lead_id": "A", "texto": "Oi, vi o perfil de vocês", "enviado_em": t - 2000,
+                               "status": "READ", "chat_jid": self.alt, "respostas": [{"id": "L1", "t": t - 900, "texto": "Quanto fica um site?"}],
+                               "origem": "boole", "resposta": False, "followup": False}
+        envio = srv.evolution_request
+        self.evolution(recentes=self.recentes)
+        falso = srv.evolution_request
+        srv.evolution_request = lambda m, p, b=None, timeout=15: envio(m, p, b, timeout) if p.startswith(
+            ("/message/sendText", "/instance")) else falso(m, p, b, timeout)
+
+    def rascunho(self, lid="A", texto="Fica a partir de R$ 600. Quer que eu explique?", **k):
+        c, r = self.rb("POST", "/api/rascunhos", {"itens": [{"lead_id": lid, "texto": texto, "tipo": "resposta"} | k]})
+        return c, r
+
+    def test_primeiro_contato_do_boole_entrega_a_conversa(self):
+        srv.leads["B"]["status"] = "novo"
+        _, r = self.rb("POST", "/api/rascunhos", {"lead_id": "B", "texto": "Oi B"})
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})[0], 200)
+        m = next(m for m in srv.mensagens.values() if m["lead_id"] == "B")
+        self.assertEqual((m["origem"], srv.leads["B"]["conversa_com"]), ("boole", "boole"))
+        # primeiro contato do painel não muda nada
+        _, r = self.req("POST", "/api/rascunhos", {"lead_id": "C", "texto": "Oi C", "origem": "painel"})
+        self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})
+        self.assertNotIn("conversa_com", srv.leads["C"])
+
+    def test_resposta_do_agente_so_na_conversa_dele(self):
+        srv.leads["B"]["status"] = "respondeu"
+        _, r = self.rascunho("B")
+        self.assertIn("está com o Patrick", r["erros"][0]["erro"])
+        _, r = self.req("POST", "/api/rascunhos", {"lead_id": "A", "texto": "Oi", "tipo": "resposta"}, navegador=False)
+        self.assertIn("conversa com o agente do BOOLE", r["erros"][0]["erro"])   # o Claude local não atravessa
+        c, r = self.rascunho()
+        self.assertEqual((c, len(r["criados"])), (200, 1))
+        self.assertEqual(self.req("GET", "/api/rascunhos")[1][0]["lead"]["conversa_com"], "boole")
+
+    def test_le_conversa_com_autor_e_respostas_novas(self):
+        _, r = self.rascunho()
+        self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})
+        mid = next(m["id"] for m in srv.mensagens.values() if m.get("resposta"))
+        self.recentes.insert(0, rec(mid, True, self.jid, srv.mensagens[mid]["enviado_em"], "Fica a partir de R$ 600.", self.alt))
+        c, conv = self.rb("GET", "/api/leads/A/conversa")
+        self.assertEqual(c, 200)
+        self.assertEqual([(x["de"], x["autor"]) for x in conv["mensagens"]],
+                         [("voce", "boole"), ("lead", "lead"), ("voce", "boole")])
+        self.assertEqual((conv["conversa_com"], conv["mensagens_agente"], conv["max_agente"]), ("boole", 1, 8))
+        self.assertEqual(self.rb("GET", "/api/respostas?desde=0")[1], [])   # já respondida
+        srv.mensagens[mid]["respostas"] = [{"id": "L9", "t": time.time() - 5, "texto": "Pode ser terça às 10h"}]
+        srv.mensagens[mid]["enviado_em"] -= 120
+        _, rs = self.rb("GET", "/api/respostas?desde=0")
+        self.assertEqual([(x["lead_id"], x["texto"], x["classe"], x["mensagens_agente"]) for x in rs],
+                         [("A", "Pode ser terça às 10h", "outro", 1)])
+        self.assertEqual(self.rb("GET", f"/api/respostas?desde={time.time()}")[1], [])
+        self.assertEqual(self.rb("GET", "/api/respostas?desde=ontem")[0], 400)
+        srv.leads["A"]["conversa_com"] = "patrick"
+        self.assertEqual(self.rb("GET", "/api/respostas?desde=0")[1], [])   # só conversas do agente
+
+    def test_mensagem_escrita_no_celular_devolve_a_conversa(self):
+        self.recentes.insert(0, rec("C1", True, self.jid, self.t - 60, "Oi, aqui é o Patrick", self.alt))
+        _, conv = self.rb("GET", "/api/leads/A/conversa")
+        self.assertEqual(conv["mensagens"][-1]["autor"], "patrick")
+        self.assertEqual(srv.leads["A"]["conversa_com"], "patrick")
+        self.assertEqual(self.rascunho()[1]["criados"], [])
+
+    def test_resposta_pelo_painel_e_edicao_devolvem_ao_patrick(self):
+        _, r = self.rascunho()
+        rid = r["criados"][0]["id"]
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True, "texto": "Texto meu"})[0], 200)
+        m = next(m for m in srv.mensagens.values() if m.get("resposta"))
+        self.assertTrue(m["editado"])
+        self.assertEqual(srv.autor_msg({"id": m["id"], "de": "voce"}), "patrick")
+        self.assertEqual(srv.leads["A"]["conversa_com"], "boole")   # rascunho do agente editado não devolve
+        # resposta escrita pelo Patrick na tela (origem painel) assume a conversa
+        _, r = self.req("POST", "/api/rascunhos", {"lead_id": "A", "texto": "Sou eu mesmo", "tipo": "resposta", "origem": "painel"})
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})[0], 200)
+        self.assertEqual(srv.leads["A"]["conversa_com"], "patrick")
+        self.assertIn("você respondeu pelo painel", srv.leads["A"]["historico"][-1]["txt"])
+        c, l = self.req("PATCH", "/api/leads/A", {"conversa_com": "boole"})
+        self.assertEqual((c, l["conversa_com"]), (200, "boole"))
+        c, l = self.req("PATCH", "/api/leads/A", {"conversa_com": "patrick"})
+        self.assertEqual((c, l["conversa_com"]), (200, "patrick"))
+        self.assertEqual(self.req("PATCH", "/api/leads/A", {"conversa_com": "outro"})[0], 400)
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", {"conversa_com": "boole"})[0], 403)   # só o Patrick devolve
+
+    def test_limite_por_conversa_e_por_dia(self):
+        for i in range(srv.AGENTE_MAX_CONVERSA):
+            srv.mensagens[f"G{i}"] = {"id": f"G{i}", "lead_id": "A", "texto": "x", "enviado_em": self.t - 100 + i,
+                                      "status": "READ", "respostas": [], "origem": "boole", "resposta": True}
+        self.assertIn("8 mensagens", self.rascunho()[1]["erros"][0]["erro"])
+        srv.leads["A"]["conversa_com_em"] = self.t   # conversa nova: conta de novo
+        c, r = self.rascunho()
+        self.assertEqual(len(r["criados"]), 1)
+        for i in range(srv.AGENTE_LIMITE_DIA):
+            srv.mensagens[f"H{i}"] = {"id": f"H{i}", "lead_id": "E", "texto": "x", "enviado_em": time.time(),
+                                      "status": "READ", "respostas": [], "origem": "boole", "resposta": True}
+        c, r = self.req("POST", f"/api/rascunhos/{r['criados'][0]['id']}/enviar", {"confirmado": True})
+        self.assertEqual(c, 429)
+        self.assertIn("20 respostas do agente", r["erro"])
+
+    def test_rascunho_vence(self):
+        self.assertIn("ISO-8601", self.rascunho(expira_em="amanhã")[1]["erros"][0]["erro"])
+        self.assertIn("no futuro", self.rascunho(expira_em="2020-01-01T10:00:00-03:00")[1]["erros"][0]["erro"])
+        fim = datetime.datetime.fromtimestamp(time.time() + 3600, datetime.timezone.utc).isoformat()
+        _, r = self.rascunho(expira_em=fim)
+        rid = r["criados"][0]["id"]
+        self.assertAlmostEqual(srv.rascunhos[rid]["expira_em"], time.time() + 3600, delta=5)
+        srv.rascunhos[rid]["expira_em"] = time.time() - 1
+        self.assertEqual(self.req("GET", "/api/rascunhos")[1], [])
+        self.assertEqual(srv.rascunhos[rid]["estado"], "vencido")
+        c, r = self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True})
+        self.assertEqual(c, 410)
+        self.assertEqual(len(self.rascunho()[1]["criados"]), 1)   # vencido não segura a vaga do lead
+        self.assertFalse(any(m.get("resposta") for m in srv.mensagens.values()))
+
+    def test_qualificacao(self):
+        q = {"classe": "quente", "motivo": "quer site até janeiro", "reuniao_em": "2026-12-21T10:00:00-03:00",
+             "retorno_em": None, "fim": False, "t": int(time.time())}
+        for ruim in ({"classe": "fervendo"}, q | {"motivo": "x" * 301}, q | {"fim": "sim"}, q | {"reuniao_em": "terça"},
+                     q | {"outro": 1}, q | {"t": "hoje"}, "quente"):
+            self.assertEqual(self.rb("PATCH", "/api/leads/A", {"qualificacao": ruim})[0], 400, ruim)
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", {"qualificacao": q, "status": "fechado"})[0], 403)
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", {})[0], 403)
+        c, l = self.rb("PATCH", "/api/leads/A", {"qualificacao": q} | self.aud())
+        self.assertEqual(c, 200)
+        a = srv.leads["A"]
+        self.assertEqual((a["status"], a["qualificacao"]["classe"], a["qualificacao"]["reuniao_em"]),
+                         ("reuniao", "quente", "2026-12-21T10:00-03:00"))
+        self.assertTrue(any("Reunião marcada pelo agente para 21/12 às 10h00" in h["txt"] for h in a["historico"]))
+        self.assertIn("auditoria", a)
+        q2 = q | {"classe": "morno", "reuniao_em": None, "retorno_em": "2027-01-10T09:00:00", "fim": True}
+        self.rb("PATCH", "/api/leads/A", {"qualificacao": q2})
+        self.assertEqual((a["status"], a["retorno"], a["conversa_com"]), ("reuniao", "2027-01-10", "patrick"))
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", {"qualificacao": q2})[0], 409)   # conversa já é do Patrick
+
+    def test_pediu_parar_bloqueia(self):
+        self.rascunho()
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", {"pediu_parar": "sim"})[0], 400)
+        c, _ = self.rb("PATCH", "/api/leads/A", {"pediu_parar": True})
+        self.assertEqual(c, 200)
+        a = srv.leads["A"]
+        self.assertEqual((a["status"], a["conversa_com"]), ("descartado", "patrick"))
+        self.assertTrue(srv.lead_bloqueado(a))
+        self.assertIn("agente do BOOLE", a["obs"])
+        self.assertEqual([r["estado"] for r in srv.rascunhos.values()], ["descartado"])
+        self.assertEqual(srv.mensagens.keys(), {"E1"})
+
+    def test_chave_do_automatico(self):
+        self.assertEqual(self.req("PUT", "/api/agente", {"ligado": True}, navegador=False)[0], 403)
+        c, r = self.req("PUT", "/api/agente", {"ligado": True})
+        self.assertEqual(c, 409)
+        self.assertIn("10 conversas", r["erro"])
+        for i in range(srv.AGENTE_TESTE):
+            srv.mensagens[f"T{i}"] = {"id": f"T{i}", "lead_id": f"X{i}", "texto": "x", "enviado_em": self.t - 86400 * 2,
+                                      "status": "READ", "respostas": [], "origem": "boole", "resposta": True}
+        c, r = self.req("PUT", "/api/agente", {"ligado": True})
+        self.assertEqual((c, r["ligado"], r["conversas_teste"]), (200, True, 10))
+        self.assertEqual(self.req("GET", "/api/agente")[1]["ligado"], True)
+        self.assertEqual(self.req("PUT", "/api/agente", {"ligado": False})[1]["ligado"], False)
+
+    def ligado(self):
+        srv.config["agente_auto"] = {"ligado": True, "motivo": "", "em": 0}
+
+    def test_envio_automatico(self):
+        _, r = self.rascunho()
+        rid = r["criados"][0]["id"]
+        self.assertIsNone(srv.ciclo_agente())   # chave desligada
+        self.ligado()
+        self.assertIsNone(srv.ciclo_agente())   # rascunho recém-chegado: espera
+        srv.rascunhos[rid]["criado_em"] -= srv.AGENTE_ESPERA
+        self.assertEqual(srv.ciclo_agente(), rid)
+        m = next(m for m in srv.mensagens.values() if m.get("resposta"))
+        self.assertEqual((m["origem"], m["auto"], srv.rascunhos[rid]["estado"]), ("boole", True, "enviado"))
+        self.assertIn("envio automático", srv.leads["A"]["historico"][-1]["txt"])
+        self.assertEqual(srv.conversas_teste(), 0)   # envio automático não conta no teste
+
+    def test_automatico_nao_envia_o_que_nao_deve(self):
+        self.ligado()
+        _, r = self.rascunho()
+        rid = r["criados"][0]["id"]
+        srv.rascunhos[rid]["criado_em"] -= srv.AGENTE_ESPERA
+        srv.fora_horario = lambda agora=None: "domingo"
+        self.assertIsNone(srv.ciclo_agente())
+        srv.fora_horario = lambda agora=None: None
+        self.recentes.insert(0, rec("C1", True, self.jid, self.t - 60, "Deixa comigo", self.alt))   # Patrick no celular
+        self.assertIsNone(srv.ciclo_agente())
+        self.assertEqual((srv.leads["A"]["conversa_com"], srv.rascunhos[rid]["estado"]), ("patrick", "pendente"))
+        self.assertFalse(any(m.get("resposta") for m in srv.mensagens.values()))
+        # rascunho primeiro do BOOLE nunca sai sozinho
+        srv.leads["B"]["status"] = "novo"
+        _, r = self.rb("POST", "/api/rascunhos", {"lead_id": "B", "texto": "Oi B"})
+        srv.rascunhos[r["criados"][0]["id"]]["criado_em"] -= srv.AGENTE_ESPERA
+        self.assertIsNone(srv.ciclo_agente())
+        self.assertEqual(srv.mensagens.keys(), {"E1"})
+
+    def test_automatico_desliga_sozinho(self):
+        self.ligado()
+        _, r = self.rascunho()
+        srv.rascunhos[r["criados"][0]["id"]]["criado_em"] -= srv.AGENTE_ESPERA
+        self.modo = "timeout"
+        self.assertIsNone(srv.ciclo_agente())
+        self.assertFalse(srv.config["agente_auto"]["ligado"])
+        self.assertIn("Envio automático do agente desligado", self.avisos)
+        self.assertEqual(srv.rascunhos[r["criados"][0]["id"]]["estado"], "incerto")
+        # WhatsApp desconectado também desliga
+        self.ligado()
+        srv.mensagens.clear()
+        srv.rascunhos.clear()
+        _, r = self.rascunho()
+        srv.rascunhos[r["criados"][0]["id"]]["criado_em"] -= srv.AGENTE_ESPERA
+        srv.evolution_estado = lambda: {"conectado": False, "estado": "close"}
+        try:
+            self.assertIsNone(srv.ciclo_agente())
+        finally:
+            srv.evolution_estado = self._orig_estado
+        self.assertFalse(srv.config["agente_auto"]["ligado"])
+        self.assertIn("desconectado", srv.config["agente_auto"]["motivo"])
 
 
 class MigracaoOrigem(Base):
@@ -1384,8 +1615,8 @@ class RespostasEResumo(ServidorHTTP):
         self.resposta("C", "Vamos marcar", status="reuniao")      # já tratado
         self.resposta("D", "Quero sim", status="descartado")      # já tratado
         _, r = self.req("GET", "/api/respostas", navegador=False)
-        self.assertEqual([(x["lead_id"], x["classe"], x["acao"]) for x in r],
-                         [("B", "parar", "bloquear"), ("A", "interesse", "responder")])
+        self.assertEqual([(x["lead_id"], x["classe"], x["acao"], x["conversa_com"]) for x in r],
+                         [("B", "parar", "bloquear", "patrick"), ("A", "interesse", "responder", "patrick")])
         self.assertEqual(srv.leads["B"]["status"], "respondeu")   # só sugere, não muda nada
         srv.registrar(srv.leads["A"], "whatsapp", "Respondi pelo celular")   # já respondida: sai da lista
         self.assertEqual([x["lead_id"] for x in self.req("GET", "/api/respostas", navegador=False)[1]], ["B"])

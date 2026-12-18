@@ -18,13 +18,15 @@ Contrato entre o painel CRM (ARAGON) e o n8n do projeto BOOLE. Este arquivo vale
 
 ## Rotas liberadas
 
-Só estas seis. Qualquer outra rota ou método pelo listener do BOOLE devolve **403**, mesmo com token válido. Isso inclui WhatsApp, envio, listar, editar, descartar ou aprovar rascunhos, anexos, configurações e a própria página do painel: **o n8n prepara rascunhos, mas não envia mensagem pelo CRM.** O envio só sai pelo clique do dono em **Aprovar envios**.
+Só estas oito. Qualquer outra rota ou método pelo listener do BOOLE devolve **403**, mesmo com token válido. Isso inclui WhatsApp, envio, listar, editar, descartar ou aprovar rascunhos, anexos, configurações, a chave do envio automático e a própria página do painel: **o n8n prepara rascunhos, mas não envia mensagem pelo CRM.** Quem envia é o CRM: primeiro contato só com o clique do dono em **Aprovar envios**; respostas do agente, com o clique dele ou, se ele ligar o envio automático, sozinhas (veja "Agente qualificador").
 
 | Método | Rota | Uso |
 |---|---|---|
 | `GET` | `/api/leads` | Lista todos os leads |
 | `GET` | `/api/leads/<id>` | Um lead, com histórico |
-| `PATCH` | `/api/leads/<id>` | Grava a auditoria do lead (só o campo `auditoria`) |
+| `GET` | `/api/leads/<id>/conversa?n=N` | A conversa de WhatsApp do lead, com o autor de cada mensagem |
+| `GET` | `/api/respostas?desde=<unix>` | Mensagens novas de leads em conversa com o agente |
+| `PATCH` | `/api/leads/<id>` | Grava `auditoria`, `qualificacao` e `pediu_parar` (nada mais) |
 | `POST` | `/api/leads` | Cria um lead (ex.: vindo da landing page) |
 | `GET` | `/api/candidatos?tipo=primeiro&n=N` | Leads prontos para o primeiro contato, por prioridade |
 | `POST` | `/api/rascunhos` | Cria rascunhos para o dono aprovar (não envia) |
@@ -35,9 +37,10 @@ Só estas seis. Qualquer outra rota ou método pelo listener do BOOLE devolve **
 |---|---|
 | 400 | JSON inválido, campo fora do formato (a mensagem em `erro` diz qual), ou `POST /api/rascunhos` com `anexo`, com mais de 30 itens ou sem nenhum rascunho criado |
 | 401 | Sem `X-Boole-Token`, token errado, ou CRM sem `BOOLE_TOKEN` configurado |
-| 403 | Rota fora da lista acima, `PATCH` com algum campo além de `auditoria`, candidatos com `tipo` diferente de `primeiro`, ou rascunho com `tipo` diferente de `primeiro` e `resposta` |
+| 403 | Rota fora da lista acima, `PATCH` vazio ou com algum campo além de `auditoria`, `qualificacao` e `pediu_parar`, candidatos com `tipo` diferente de `primeiro`, ou rascunho com `tipo` diferente de `primeiro` e `resposta` |
 | 404 | Lead não existe |
-| 409 | `POST /api/leads` com número já cadastrado em outro lead (vem `lead_id` do existente) ou número bloqueado (pediu para não receber mensagens) |
+| 409 | `POST /api/leads` com número já cadastrado em outro lead (vem `lead_id` do existente) ou número bloqueado; `PATCH` com `qualificacao` num lead cuja conversa já está com o Patrick |
+| 502 | `GET .../conversa`: a Evolution API (WhatsApp) não respondeu |
 
 ## Formato do lead
 
@@ -62,6 +65,9 @@ Campos que o BOOLE usa (outros podem existir e devem ser ignorados). Campo vazio
   "status": "novo",
   "origem": "scraping",
   "auditoria": {"nota": 6.5, "link": "https://...", "gerada_em": 1765900000, "resumo": "texto curto"},
+  "conversa_com": "boole",
+  "conversa_com_em": 1765950000.0,
+  "qualificacao": {"classe": "quente", "motivo": "...", "reuniao_em": "2026-12-21T10:00-03:00", "retorno_em": null, "fim": false, "t": 1765960000, "recebida_em": 1765960001},
   "criado_em": 1765800000.0,
   "atualizado_em": 1765900000.0
 }
@@ -69,6 +75,8 @@ Campos que o BOOLE usa (outros podem existir e devem ser ignorados). Campo vazio
 
 - `origem`: `"scraping"` (Google Maps, CSV ou cadastro manual) ou `"landing"`. Todo lead tem esse campo.
 - `auditoria`: só existe depois do primeiro `PATCH` de auditoria. Guarda a mais recente.
+- `conversa_com`: `"boole"` enquanto o agente conversa com o lead; `"patrick"` (ou campo ausente) quando a conversa é do dono. Veja "Agente qualificador".
+- `qualificacao`: só existe depois do primeiro `PATCH` de qualificação. Guarda a mais recente.
 - `nota` (do lead) é a nota do Google Maps, de 0 a 5. Não confundir com `auditoria.nota`, de 0 a 10.
 - `GET /api/leads` traz ainda `score`, `score_motivos`, `sem_site`, `bloqueado` e `n_hist`, mas **não** traz `historico`.
 - `GET /api/leads/<id>` traz `historico` (lista de `{"t", "tipo", "txt"}`), `score`, `score_motivos`, `sem_site` e `bloqueado`.
@@ -91,7 +99,7 @@ Resposta 200: um objeto JSON (o lead). 404 se não existir.
 
 ## PATCH /api/leads/&lt;id&gt; (auditoria)
 
-Corpo, exatamente com a chave `auditoria` e nada mais:
+Pelo BOOLE, o corpo aceita só `auditoria`, `qualificacao` e `pediu_parar`, juntos ou separados (os dois últimos estão em "PATCH: qualificação e pedido de parar"). Para a auditoria:
 
 ```json
 {"auditoria": {"nota": 6.5, "link": "https://maquina.exemplo.ts.net:8443/webhook/auditoria/<token-da-auditoria>", "gerada_em": 1765900000, "resumo": "texto curto"}}
@@ -104,7 +112,7 @@ Corpo, exatamente com a chave `auditoria` e nada mais:
 | `gerada_em` | Obrigatório. Timestamp Unix em **segundos** (inteiro ou decimal; milissegundos são recusados). Não pode estar mais de 1 dia no futuro. |
 | `resumo` | Opcional. Texto de até 500 caracteres. |
 
-Outros campos dentro de `auditoria` dão 400. Outros campos fora dela (`status`, `obs`, `dados`...) dão 403: pelo BOOLE, o PATCH só grava auditoria.
+Outros campos dentro de `auditoria` dão 400. Outros campos fora dela (`status`, `obs`, `dados`, `conversa_com`...) dão 403: status, dados e observações continuam com o dono.
 
 O que o CRM faz:
 - guarda em `lead.auditoria` (substitui a anterior);
@@ -178,6 +186,7 @@ Corpo: `{"itens": [...]}`, com 1 a 30 itens (ou um item só, direto no corpo):
 | `tipo` | `"primeiro"` (padrão; lead em Novo) ou `"resposta"` (conversa já aberta). Outro valor: 403. |
 | `motivo` | Opcional, até 300 caracteres. Aparece para o dono ao lado do rascunho. |
 | `modelo` | Opcional. `id` de um modelo de mensagem do painel. |
+| `expira_em` | Opcional. Data e hora ISO-8601 (`2026-12-19T18:00:00-03:00`; sem fuso vale Brasília), no futuro e em até 7 dias. Depois dela o rascunho vence: sai da fila, não pode mais ser aprovado (410 para o dono) e libera a vaga do lead. Use quando o texto oferece horários. |
 | `anexo` | **Não aceito**: a chamada dá 400. |
 | `origem` | Ignorado. O CRM grava sempre `"boole"`. |
 
@@ -200,6 +209,87 @@ Resposta 200, com pelo menos um rascunho criado (ou 400, se nenhum foi):
 - `anexo`, `tipo` não liberado ou mais de 30 itens recusam a **chamada inteira**, com `{"erro": "..."}`, e nenhum rascunho é criado.
 - Antes de criar um `primeiro`, o CRM pode perguntar ao WhatsApp se o número existe (sem mandar mensagem). Use um tempo limite de pelo menos 60 s no n8n.
 - Cada lead tem no máximo um rascunho pendente; o painel guarda até 200 pendentes no total.
+- `tipo: "resposta"` só para lead com `conversa_com == "boole"` e com menos de 8 mensagens do agente nesta conversa. Fora disso, o item volta em `erros`.
+
+## Agente qualificador
+
+Um agente por conversa. O CRM guarda quem responde ao lead em `conversa_com` e aplica as regras abaixo do lado dele; o BOOLE não precisa (nem consegue) contorná-las.
+
+| Regra | Como funciona |
+|---|---|
+| Começo | Quando o dono aprova um rascunho `primeiro` do BOOLE, o lead passa para `conversa_com: "boole"`. Primeiro contato feito pelo painel não passa. |
+| Volta para o Patrick | Quando ele responde pelo painel (rascunho que não é do BOOLE), quando aparece na conversa mensagem dele que não saiu pelo CRM (escrita no celular), com `qualificacao.fim: true`, com `pediu_parar: true` ou pelo botão na ficha do lead. Depois disso o agente não cria mais `resposta` nem grava `qualificacao` neste lead. Só o dono devolve a conversa ao agente. |
+| Por conversa | No máximo 8 mensagens do agente desde que a conversa passou para ele. A 9ª é recusada (ao criar o rascunho e ao enviar). Passe a conversa com `fim: true` antes disso. |
+| Por dia | No máximo 20 respostas do agente por dia, separadas do limite de primeiro contato. A 21ª espera o dia seguinte (o rascunho fica pendente). |
+| Envio | Rascunho de resposta do BOOLE vai para **Aprovar envios**. Depois de 10 conversas aprovadas à mão, o dono pode ligar o **envio automático** em Configurações: aí as respostas saem sozinhas, uma por vez, no horário de envio, respeitando o intervalo mínimo e esperando 1 minuto depois de o rascunho chegar. Primeiro contato e follow-up nunca saem sozinhos. |
+| Desliga sozinho | Se o WhatsApp desconectar ou a Evolution falhar num envio, o automático desliga e avisa o dono. Só ele religa. |
+
+## GET /api/leads/&lt;id&gt;/conversa
+
+As últimas mensagens da conversa com o lead, lidas da Evolution, da mais antiga para a mais nova. `n` é quantas (padrão 40).
+
+```bash
+curl -s -H "X-Boole-Token: $CRM_TOKEN" "$CRM_URL/api/leads/a1b2c3d4e5/conversa?n=20"
+```
+
+```json
+{
+  "lead_id": "a1b2c3d4e5", "nome": "Padaria Exemplo", "status": "respondeu", "vinculada": false,
+  "conversa_com": "boole", "mensagens_agente": 2, "max_agente": 8,
+  "mensagens": [
+    {"id": "3EB0...", "t": 1765950000, "de": "voce", "autor": "boole", "texto": "Padaria Exemplo, tudo bem? ..."},
+    {"id": "A1B2...", "t": 1765951000, "de": "lead", "autor": "lead", "texto": "Quanto fica?"}
+  ]
+}
+```
+
+- `autor`: `"lead"`, `"boole"` (saiu de um rascunho do BOOLE sem edição) ou `"patrick"` (escrita ou editada pelo dono, no painel ou no celular). `de` continua como antes (`"voce"` ou `"lead"`).
+- Ler a conversa já confere se o dono escreveu no celular: se sim, `conversa_com` vem `"patrick"`.
+- `mensagens_agente`: quantas mensagens o agente já mandou nesta conversa (limite em `max_agente`).
+- 502 se a Evolution não responder.
+
+## GET /api/respostas?desde=&lt;unix&gt;
+
+Para o n8n consultar a cada 2 minutos. Devolve os leads em conversa com o agente (`conversa_com == "boole"`, não bloqueados) cuja última mensagem real do lead (sem as respostas automáticas do WhatsApp Business) é depois de `desde` e ainda não foi respondida. Mais antigas primeiro.
+
+```bash
+curl -s -H "X-Boole-Token: $CRM_TOKEN" "$CRM_URL/api/respostas?desde=1765950000"
+```
+
+```json
+[{"lead_id": "a1b2c3d4e5", "t": 1765951000, "texto": "Quanto fica?", "classe": "interesse", "mensagens_agente": 1, "rascunho_pendente": false}]
+```
+
+- `texto` junta todas as mensagens do lead desde o último envio nosso.
+- `classe`: a leitura do CRM (`interesse`, `duvida`, `reuniao`, `ja_tem`, `recusa`, `parar`, `outro`). É só uma dica; quem decide é o agente.
+- Guarde o maior `t` recebido e mande como `desde` na próxima consulta. Um lead continua aparecendo enquanto não for respondido, então não crie outro rascunho se `rascunho_pendente` for `true`.
+- `desde` inválido: 400. Sem `desde` vale 0.
+- As mensagens chegam ao CRM pela leitura da Evolution a cada 30 s (envios do último dia) ou 5 min (mais antigos).
+
+## PATCH: qualificação e pedido de parar
+
+```json
+{"qualificacao": {"classe": "quente", "motivo": "quer site até janeiro, orçamento ok", "reuniao_em": "2026-12-21T10:00:00-03:00", "retorno_em": null, "fim": true, "t": 1765960000}}
+```
+
+| Campo | Regra |
+|---|---|
+| `classe` | Obrigatório: `quente`, `morno` ou `frio`. |
+| `motivo` | Opcional, até 300 caracteres. |
+| `reuniao_em` | `null` ou data e hora ISO-8601 (sem fuso vale Brasília). Leva o lead para **Reunião marcada** (se estiver em Novo, Contatado ou Respondeu) e registra no histórico. |
+| `retorno_em` | `null` ou ISO-8601. Vira o **retorno** do painel (o dia aparece em "O que fazer agora"). |
+| `fim` | `true` ou `false` (padrão). `true` devolve a conversa ao Patrick. |
+| `t` | Opcional. Timestamp Unix em segundos; padrão é agora. |
+
+Outros campos dentro de `qualificacao` dão 400. Num lead com a conversa já com o Patrick, dá 409.
+
+```json
+{"pediu_parar": true}
+```
+
+O lead pediu para não receber mais mensagens. O CRM bloqueia o número (o lead vai para Descartado, com o motivo em `obs`), descarta os rascunhos pendentes dele e devolve a conversa ao Patrick. Vale em qualquer conversa. Pode vir junto com `qualificacao` (classe `frio`). `pediu_parar` que não seja `true` ou `false` dá 400.
+
+Resposta 200 nos dois casos: o lead completo.
 
 ## Teste rápido de dentro da rede do BOOLE
 

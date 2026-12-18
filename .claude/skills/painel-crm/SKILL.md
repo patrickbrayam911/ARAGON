@@ -11,10 +11,11 @@ O painel é um servidor Python (só biblioteca padrão) que guarda os leads, o f
 
 Você pode automatizar tudo até a porta: escolher leads, escrever as mensagens e deixá-las prontas como **rascunhos**. O envio é sempre do usuário, um por um, na tela **Aprovar envios** (`http://localhost:8090/#/aprovar`). Portanto:
 
-- **Nunca envie.** Não chame `POST /api/whatsapp/enviar` nem `POST /api/rascunhos/{id}/enviar`. O servidor recusa pedidos que não venham da página do painel (HTTP 403), e você não deve tentar contornar isso (por exemplo, forjando os cabeçalhos `Sec-Fetch-Site` ou `Origin`). Não há envio em lote nem automático.
+- **Nunca envie.** Não chame `POST /api/whatsapp/enviar` nem `POST /api/rascunhos/{id}/enviar`. O servidor recusa pedidos que não venham da página do painel (HTTP 403), e você não deve tentar contornar isso (por exemplo, forjando os cabeçalhos `Sec-Fetch-Site` ou `Origin`). Não há envio em lote. O único envio automático é o das respostas do agente do BOOLE (ver abaixo), que não passa por você.
 - Diga que **preparou** os rascunhos e indique a tela Aprovar envios. Nunca diga que enviou.
 - Com a Evolution, o painel registra o contato sozinho quando o usuário aprova. Sem ela (envio manual por `wa.me`), só registre um evento `whatsapp` depois que o usuário confirmar que enviou.
 - Nunca marque `fechado` sem confirmação explícita dele.
+- **Conversas do agente do BOOLE:** lead com `conversa_com: "boole"` está sendo atendido pelo agente qualificador do BOOLE, que fala como o usuário. Não crie rascunho de resposta para ele (o servidor recusa). Se o usuário quiser responder ele mesmo, ele assume a conversa pelo botão **Assumir a conversa** na ficha do lead (ou `PATCH /api/leads/{id}` com `{"conversa_com": "patrick"}`, só com o pedido dele). Nunca devolva a conversa ao agente nem ligue o envio automático (`PUT /api/agente`, que só funciona pela tela) por conta própria. `GET /api/agente` mostra se o automático está ligado e quantas respostas o agente mandou hoje.
 - Quem pedir para não receber mais mensagens tem o número bloqueado: `POST /api/bloqueados` com `{"lead_id": "...", "motivo": "..."}`. Isso já marca o lead como `descartado`. Nunca desbloqueie sem pedido explícito.
 
 ## Antes de começar
@@ -121,7 +122,7 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 
 ### 3b. Responder uma conversa ("veja a conversa com X e monte a resposta")
 
-1. Ache o lead (`GET /api/leads`, pelo nome) ou, se for novo, cadastre com `POST /api/leads` (só com o que o usuário informar).
+1. Ache o lead (`GET /api/leads`, pelo nome) ou, se for novo, cadastre com `POST /api/leads` (só com o que o usuário informar). Se `conversa_com` for `"boole"`, pare e avise que o agente do BOOLE está nessa conversa; pergunte se o usuário quer assumir.
 2. Leia a conversa: `GET /api/leads/{id}/conversa`. Se vier vazia, o WhatsApp pode ter guardado a conversa sem o telefone: procure em `GET /api/conversas/sem-numero` pela prévia, mostre ao usuário a que parece ser (data e um trecho curto) e só vincule (`POST /api/leads/{id}/conversa`) depois que ele confirmar. Na dúvida, peça para ele escolher na ficha do lead (**Ver conversa → Escolher a conversa**). Nunca invente o que foi dito.
 3. Escreva a resposta à última mensagem dele: curta, no tom da conversa, respondendo o que foi perguntado. Não invente preço, prazo ou portfólio: se precisar de um dado que não está na conversa nem no lead, pergunte ao usuário antes.
 4. Crie o rascunho com `tipo: "resposta"` (aceito para leads em Novo, Contatado, Respondeu, Reunião, Proposta enviada ou Fechado, que são os clientes) e um `motivo` curto, por exemplo "Perguntou o preço". Se for mandar um arquivo (proposta, orçamento, foto que o usuário pediu), anexe com `anexo` ou `POST /api/rascunhos/{id}/anexo`, só com arquivo que o usuário indicou ou que você gerou a pedido dele; o texto vira a legenda. Arquivo só vai em resposta: primeiro contato e follow-up são só texto.
@@ -131,7 +132,7 @@ curl -s -X POST localhost:8090/api/buscas -H 'Content-Type: application/json' -d
 ### 4. Começo do dia ("como está hoje?", "o que eu faço agora?")
 
 1. `GET /api/resumo` e responda em poucas linhas: enviados e quanto ainda cabe, respostas, e a lista `afazer` na ordem.
-2. Se houver respostas, `GET /api/respostas` (só traz quem falou depois do nosso último contato, sem as respostas automáticas do WhatsApp Business, e inclui clientes e reuniões quando a conversa segue por rascunho de resposta). Para cada uma, mostre o nome, um trecho curto da resposta e a sugestão (`dica`). **Não mude status nem bloqueie sem o usuário aprovar**, exceto quando ele já pediu isso explicitamente. Pedido de parar (`classe: parar`) é prioridade: sugira bloquear hoje.
+2. Se houver respostas, `GET /api/respostas` (só traz quem falou depois do nosso último contato, sem as respostas automáticas do WhatsApp Business, e inclui clientes e reuniões quando a conversa segue por rascunho de resposta). Para cada uma, mostre o nome, um trecho curto da resposta e a sugestão (`dica`). Itens com `conversa_com: "boole"` estão com o agente: só informe, sem preparar resposta. **Não mude status nem bloqueie sem o usuário aprovar**, exceto quando ele já pediu isso explicitamente. Pedido de parar (`classe: parar`) é prioridade: sugira bloquear hoje.
 3. Resposta automática (saudação que chega segundos depois do envio ou com frases como "agradece seu contato", "como podemos ajudar") fica no histórico como "Resposta automática", não muda o funil, não conta no Desempenho e não impede o follow-up. A classificação é por regras de texto e pode errar. Leia a resposta antes de repetir a sugestão; se discordar, diga o que você entendeu.
 4. Se o usuário quiser, ofereça montar a lista de hoje (fluxo 2).
 

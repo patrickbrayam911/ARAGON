@@ -4,6 +4,18 @@ Cada versão lista o que mudou para quem usa o painel. A versão instalada apare
 
 Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh reiniciar` no Linux, ou feche e abra o `python3 painel/server.py`). Seus dados em `painel/dados/` não mudam.
 
+## [1.6.0] - 2026-12-18
+
+### Agente qualificador do BOOLE
+- **Um agente por conversa:** quando você aprova um primeiro contato preparado pelo BOOLE, quem responde aquele lead passa a ser o agente dele, falando em seu nome. A ficha do lead mostra quem responde e tem o botão **Assumir a conversa** (ou **Devolver ao agente**).
+- **A conversa volta para você sozinha** quando você responde pelo painel, escreve direto no celular, o agente encerra ou o lead pede para parar. Os dois nunca falam ao mesmo tempo.
+- **Qualificação na ficha:** o agente grava quente, morno ou frio com o motivo. Reunião marcada por ele leva o lead para **Reunião marcada**; retorno combinado vira o retorno do painel.
+- **Pedido de parar:** o agente também bloqueia o número de quem pede para não receber mensagens, como você faz pelo painel.
+- **Limites do agente:** até 8 mensagens por conversa e 20 respostas por dia, separado do limite de primeiro contato.
+- **Rascunho com validade:** resposta que oferece horários vence sozinha; em Aprovar envios aparece "Vence dd/mm hh:mm" e, depois disso, ela sai da fila.
+- **Envio automático das respostas (opcional):** em **Configurações → Agente do BOOLE**. Libera depois de você aprovar à mão as respostas do agente em 10 conversas. Só respostas do agente em conversas que ele começou, no horário de envio e com o intervalo mínimo. Primeiro contato e follow-up continuam com o seu clique. Desliga sozinho e avisa se o WhatsApp cair ou um envio falhar; só você religa.
+- Contrato atualizado em `docs/API-BOOLE.md`.
+
 ## [1.5.0] - 2026-12-17
 
 ### Rascunhos preparados pelo BOOLE

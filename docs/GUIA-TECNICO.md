@@ -145,6 +145,15 @@ A lista fica em **Configurações → Números bloqueados**, onde dá para desbl
 
 Para isso, a Evolution guarda no Postgres local **todas as mensagens do número conectado**, inclusive conversas pessoais. O painel só lê as conversas dos leads para os quais enviou mensagem. Os envios acompanhados ficam em `painel/dados/mensagens.json`.
 
+### Agente do BOOLE (v1.6.0)
+
+O agente qualificador do BOOLE conversa com os leads cujo primeiro contato saiu de um rascunho do BOOLE. O lead guarda quem responde em `conversa_com` (`boole` ou `patrick`). O contrato completo está em `docs/API-BOOLE.md`. Peças no `server.py`:
+
+- `dono_da_conversa`, `passar_conversa` e `checar_mao` decidem quem responde. Uma mensagem nossa na conversa que não está em `mensagens.json` (escrita no celular) devolve a conversa ao Patrick.
+- `bloqueio_agente` aplica 8 mensagens por conversa e 20 respostas do agente por dia, além das travas de `enviar_whatsapp`.
+- Rascunhos com `expira_em` vencem em `vencer_rascunhos` (estado `vencido`, 410 ao aprovar).
+- O envio automático fica em `config.json` → `agente_auto`. A thread `agente_automatico` roda `ciclo_agente` a cada 20 s e envia no máximo uma resposta por ciclo, só com a chave ligada, no horário, com o intervalo mínimo e 60 s depois de o rascunho chegar. Ela desliga a chave e chama `avisar` se o WhatsApp desconectar ou um envio falhar. A chave só muda por `PUT /api/agente` vindo da página do painel, e só liga depois de 10 conversas com resposta do agente aprovada à mão. Envios automáticos ficam marcados com `auto: true` em `mensagens.json`.
+
 ### Problemas conhecidos
 
 - **"Falha de conexão com a Evolution API: tempo esgotado" e instância presa em `connecting`:** a Evolution tentava usar um Redis que não existe no compose. O `docker-compose.yml` já desliga o Redis (`CACHE_REDIS_ENABLED: "false"`).

@@ -46,7 +46,7 @@ BOOLE_MAX_ITENS = 30       # candidatos por consulta e rascunhos por chamada pel
 BOOLE_TENTA_A_CADA = 30   # s entre tentativas de bind enquanto a rede Docker do BOOLE não existe
 AUDITORIA_LINK = "https://maquina.exemplo.ts.net:8443/webhook/auditoria/"
 ORIGENS_LEAD = ("scraping", "landing")
-VERSAO = "1.5.0"   # mudou? registre no CHANGELOG.md
+VERSAO = "1.6.0"   # mudou? registre no CHANGELOG.md
 DADOS = os.path.join(HERE, "dados")
 DIR_BUSCAS = os.path.join(DADOS, "buscas")
 ARQ_LEADS = os.path.join(DADOS, "leads.json")
@@ -1628,12 +1628,15 @@ def lista_followup(agora=None):
     return {"dias": FOLLOWUP_DIAS, "prontos": prontos, "aguardando": aguardando, "perdidos_semana": perdidos}
 
 
-def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, anexo=None):
+def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, anexo=None, origem="", editado=False, auto=False):
     """Envio individual pela Evolution, com todas as travas (bloqueio, elegibilidade, um por vez,
-    incerto, limite e intervalo). Devolve (código HTTP, corpo). Quem chama já tem a confirmação do usuário.
-    Com `anexo` (só em resposta), sai uma mensagem só: o arquivo com o texto de legenda."""
+    incerto, limite e intervalo). Devolve (código HTTP, corpo). Quem chama já tem a confirmação do usuário
+    (ou, com `auto`, a chave do envio automático do agente ligada por ele).
+    Com `anexo` (só em resposta), sai uma mensagem só: o arquivo com o texto de legenda.
+    `origem` = origem do rascunho ("boole" conta nas travas do agente: ver bloqueio_agente)."""
     if anexo and (followup or not resposta):
         return (400, {"erro": MSG_ANEXO_SO_RESPOSTA})
+    do_agente = origem == "boole" and resposta and not followup
     midia = None
     if anexo:
         try:
@@ -1672,7 +1675,13 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
         bloqueio = None if resposta and not followup else bloqueio_envio()   # resposta não entra no limite
         if bloqueio:
             return (429, {"erro": bloqueio, "envio": estado_envio()})
+        if do_agente:   # resposta escrita pelo agente do BOOLE: limites próprios (por conversa e por dia)
+            erro = bloqueio_agente(l)
+            if erro:
+                return erro
         whatsapp_envios_ativos.add(lid)
+    marca = {"origem": origem} if origem else {}
+    marca |= ({"editado": True} if editado else {}) | ({"auto": True} if auto else {})
     try:
         if not evolution_estado().get("conectado"):
             return (409, {"erro": "WhatsApp não conectado."})
@@ -1694,8 +1703,9 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
                 mid = "incerto-" + uuid.uuid4().hex[:12]
                 mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
                                   "status": "", "status_em": agora, "chat_jid": None, "respostas": [],
-                                  "verificado_em": 0, "incerto": True, "followup": followup, "resposta": resposta} | modelo | anexo_reg
+                                  "verificado_em": 0, "incerto": True, "followup": followup, "resposta": resposta} | modelo | anexo_reg | marca
                 salvar_mensagens()
+                dono_da_conversa(l, origem, followup, resposta)
                 registrar(l, "nota", ("Follow-up" if followup else "Resposta" if resposta else "Envio") +
                           (f" com o arquivo {anexo['nome']}" if anexo else "") +
                           " pelo WhatsApp com resultado incerto (sem resposta da Evolution API)")
@@ -1711,11 +1721,14 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
             mensagens[mid] = {"id": mid, "lead_id": lid, "texto": texto, "enviado_em": agora,
                               "status": _status_evo(resp.get("status")) or "PENDING", "status_em": agora,
                               "chat_jid": None, "respostas": [], "verificado_em": 0, "followup": followup,
-                              "resposta": resposta} | modelo | anexo_reg
+                              "resposta": resposta} | modelo | anexo_reg | marca
             salvar_mensagens()
             registrar(l, "whatsapp", ("Follow-up enviado pela Evolution API" if followup else
                       "Resposta enviada pela Evolution API" if resposta else "Enviado pela Evolution API") +
-                      (f", com o arquivo {anexo['nome']}" if anexo else ""))
+                      (f", com o arquivo {anexo['nome']}" if anexo else "") +
+                      (" (escrita pelo agente do BOOLE, envio automático)" if do_agente and auto else
+                       " (escrita pelo agente do BOOLE)" if do_agente else ""))
+            dono_da_conversa(l, origem, followup, resposta)
             if resposta and l.get("retorno") and l["retorno"] <= _hoje():   # o retorno combinado foi feito
                 l.pop("retorno"); l.pop("retorno_nota", None)
             if l["status"] == "novo" and config.get("auto_contatado", True):
@@ -1732,6 +1745,277 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
 
 MSG_SO_NAVEGADOR = ("O envio de WhatsApp só sai pela tela do painel, com o clique de uma pessoa. "
                     "Agentes e scripts preparam rascunhos (POST /api/rascunhos); quem aprova é o usuário.")
+
+
+# ── Agente qualificador do BOOLE (docs/API-BOOLE.md) ────────────────────────────
+# Um agente por conversa: lead["conversa_com"] = "boole" quando o primeiro contato saiu de um rascunho
+# do BOOLE; o agente conversa até encerrar (PATCH qualificacao com fim) e a conversa volta para o Patrick.
+# Ela também volta sozinha se o Patrick responder por fora do agente (painel ou celular): os dois nunca
+# falam ao mesmo tempo. Sem o campo, a conversa é do Patrick.
+CONVERSA_COM = ("patrick", "boole")
+AGENTE_MAX_CONVERSA = 8      # mensagens do agente por conversa; a 9ª é recusada
+AGENTE_LIMITE_DIA = 20       # respostas do agente por dia, separado do limite de prospecção
+AGENTE_TESTE = 10            # conversas com resposta do agente aprovada à mão antes de ligar o automático
+AGENTE_ESPERA = 60           # s entre o rascunho chegar e o envio automático (tempo de ler e "digitar")
+AGENTE_CICLO = 20            # s entre ciclos do envio automático
+EXPIRA_MAX = 7 * 86400       # expira_em de um rascunho: no máximo 7 dias à frente
+CLASSES_QUALI = ("quente", "morno", "frio")
+BRT = datetime.timezone(datetime.timedelta(hours=-3))   # horário de Brasília (sem horário de verão desde 2019)
+
+
+def com_boole(l):
+    return bool(l) and l.get("conversa_com") == "boole"
+
+
+def passar_conversa(l, para, motivo):
+    """Muda quem conversa com o lead e registra no histórico. Chamar com o lock."""
+    if (l.get("conversa_com") or "patrick") == para:
+        return False
+    l["conversa_com"], l["conversa_com_em"] = para, time.time()
+    registrar(l, "nota", ("Conversa com o agente do BOOLE" if para == "boole" else "Conversa voltou para o Patrick") +
+              (f": {motivo}" if motivo else ""))
+    return True
+
+
+def dono_da_conversa(l, origem, followup, resposta):
+    """Depois de um envio: primeiro contato do BOOLE entrega a conversa ao agente; resposta que não
+    veio do agente devolve a conversa ao Patrick. Chamar com o lock."""
+    if origem == "boole" and not followup and not resposta:
+        passar_conversa(l, "boole", "primeiro contato preparado pelo BOOLE")
+    elif resposta and origem != "boole" and com_boole(l):
+        passar_conversa(l, "patrick", "você respondeu pelo painel")
+
+
+def msgs_agente(lid, desde=0):
+    """Mensagens do agente enviadas a este lead desde `desde` (incertas contam: podem ter saído)."""
+    with lock:
+        return sum(1 for m in mensagens.values() if m["lead_id"] == lid and m.get("origem") == "boole"
+                   and m.get("resposta") and m["enviado_em"] >= desde)
+
+
+def agente_hoje(agora=None):
+    dia = _dia(agora or time.time())
+    with lock:
+        return sum(1 for m in mensagens.values() if m.get("origem") == "boole" and m.get("resposta") and _dia(m["enviado_em"]) == dia)
+
+
+def bloqueio_agente(l, agora=None):
+    """None se o agente pode mandar mais uma resposta a este lead; senão (código HTTP, corpo)."""
+    if not com_boole(l):
+        return 409, {"erro": "A conversa com este lead está com o Patrick: o agente não responde mais por ele."}
+    if msgs_agente(l["id"], l.get("conversa_com_em") or 0) >= AGENTE_MAX_CONVERSA:
+        return 409, {"erro": f"O agente já mandou {AGENTE_MAX_CONVERSA} mensagens nesta conversa. Passe para o Patrick."}
+    if agente_hoje(agora) >= AGENTE_LIMITE_DIA:
+        return 429, {"erro": f"Limite de {AGENTE_LIMITE_DIA} respostas do agente por dia atingido. Volte amanhã."}
+    return None
+
+
+def checar_mao(l, conversa):
+    """Mensagem nossa na conversa que não saiu pelo painel (escrita no celular) depois que o agente
+    assumiu: a conversa volta para o Patrick. Devolve True se mudou. Chamar sem o lock."""
+    with lock:
+        if not com_boole(l):
+            return False
+        desde = l.get("conversa_com_em") or 0
+        mao = any(x["de"] == "voce" and x["id"] not in mensagens and x["t"] > desde for x in conversa)
+        if mao:
+            passar_conversa(l, "patrick", "você escreveu direto no WhatsApp")
+    if mao:
+        salvar_leads()
+    return mao
+
+
+def autor_msg(x):
+    """Quem escreveu a mensagem da conversa: lead, boole (rascunho do agente enviado sem edição) ou patrick."""
+    if x["de"] == "lead":
+        return "lead"
+    m = mensagens.get(x["id"]) or {}
+    return "boole" if m.get("origem") == "boole" and not m.get("editado") else "patrick"
+
+
+def _quando(v, campo, futuro=False):
+    """ISO-8601 (sem fuso vale Brasília) -> timestamp. Devolve (t, None) ou (None, erro)."""
+    if not isinstance(v, str) or len(v) > 40:
+        return None, f"{campo} deve ser data e hora ISO-8601 (ex.: 2026-12-21T10:00:00-03:00)."
+    try:
+        d = datetime.datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None, f"{campo} deve ser data e hora ISO-8601 (ex.: 2026-12-21T10:00:00-03:00)."
+    t = (d if d.tzinfo else d.replace(tzinfo=BRT)).timestamp()
+    if futuro and not time.time() < t <= time.time() + EXPIRA_MAX:
+        return None, f"{campo} deve estar no futuro, em até 7 dias."
+    return t, None
+
+
+def vencer_rascunhos(agora=None):
+    """Rascunho com expira_em vencido sai da fila (estado "vencido") e não pode mais ser aprovado."""
+    agora = agora or time.time()
+    with lock:
+        vencidos = [r for r in rascunhos.values() if r["estado"] == "pendente" and r.get("expira_em") and r["expira_em"] <= agora]
+        for r in vencidos:
+            r["estado"], r["resolvido_em"] = "vencido", agora
+        if vencidos:
+            salvar_rascunhos()
+    return len(vencidos)
+
+
+def validar_qualificacao(q):
+    """Valida o {"qualificacao": {...}} do agente. Devolve (limpa, None) ou (None, erro)."""
+    if not isinstance(q, dict):
+        return None, "qualificacao deve ser um objeto JSON."
+    extras = set(q) - {"classe", "motivo", "reuniao_em", "retorno_em", "fim", "t"}
+    if extras:
+        return None, f"qualificacao: campo(s) não aceito(s): {', '.join(sorted(extras))}."
+    if q.get("classe") not in CLASSES_QUALI:
+        return None, "qualificacao.classe deve ser quente, morno ou frio."
+    motivo = q.get("motivo", "")
+    if not isinstance(motivo, str) or len(motivo) > 300:
+        return None, "qualificacao.motivo deve ser um texto de até 300 caracteres."
+    if not isinstance(q.get("fim", False), bool):
+        return None, "qualificacao.fim deve ser true ou false."
+    t = q.get("t", time.time())
+    if not _numero(t) or not 1_000_000_000 <= t <= time.time() + 86400:
+        return None, "qualificacao.t deve ser um timestamp Unix em segundos."
+    out = {"classe": q["classe"], "motivo": motivo.strip(), "fim": q.get("fim", False), "t": int(t)}
+    for campo in ("reuniao_em", "retorno_em"):
+        v = q.get(campo)
+        if v is None:
+            out[campo] = None
+            continue
+        quando, erro = _quando(v, f"qualificacao.{campo}")
+        if erro:
+            return None, erro
+        out[campo] = datetime.datetime.fromtimestamp(quando, BRT).isoformat(timespec="minutes")
+    return out, None
+
+
+def aplicar_qualificacao(l, q, pediu_parar=False):
+    """Grava o resultado do agente no lead. Reunião marcada leva a Reunião; retorno vira o "retorno" do
+    painel; fim ou pedido de parar devolvem a conversa ao Patrick; pedido de parar bloqueia o número."""
+    with lock:
+        if q:
+            l["qualificacao"] = q | {"recebida_em": int(time.time())}
+            registrar(l, "qualificacao", f"Agente: {q['classe']}" + (f" ({q['motivo']})" if q["motivo"] else ""))
+            if q["reuniao_em"]:
+                d = datetime.datetime.fromisoformat(q["reuniao_em"])
+                registrar(l, "nota", f"Reunião marcada pelo agente para {d:%d/%m} às {d:%H}h{d:%M}")
+                if l["status"] in ("novo", "contatado", "respondeu"):
+                    l["status"] = "reuniao"
+                    registrar(l, "status", f"Status: {NOME_STATUS['reuniao']}")
+            if q["retorno_em"]:
+                marcar_retorno(l, q["retorno_em"][:10], "combinado pelo agente")
+            if q["fim"]:
+                passar_conversa(l, "patrick", "o agente encerrou a conversa")
+        if pediu_parar:
+            passar_conversa(l, "patrick", "pediu para parar")
+            for r in rascunhos.values():
+                if r["lead_id"] == l["id"] and r["estado"] == "pendente":
+                    r["estado"], r["resolvido_em"] = "descartado", time.time()
+            salvar_rascunhos()
+    if pediu_parar:
+        bloquear(l.get("whatsapp") or l.get("tel_digitos"), "Pediu para parar (detectado pelo agente do BOOLE)", l)
+    salvar_leads()
+
+
+def respostas_boole(desde=0):
+    """Para o n8n: leads em conversa com o agente cuja última mensagem (real, sem as automáticas do
+    WhatsApp Business) é depois de `desde` e ainda não foi respondida. Mais antigas primeiro."""
+    with lock:
+        out = []
+        for l in leads.values():
+            if not com_boole(l) or lead_bloqueado(l):
+                continue
+            reais = [r for r in respostas_lead(l["id"]) if not r["auto"]]
+            if not reais or reais[-1]["t"] <= desde:
+                continue
+            ultimo = max([m["enviado_em"] for m in mensagens.values() if m["lead_id"] == l["id"]], default=0)
+            if ultimo > reais[-1]["t"]:   # já respondida
+                continue
+            texto = _novas_respostas(l["id"], reais)
+            out.append({"lead_id": l["id"], "t": reais[-1]["t"], "texto": texto, "classe": classificar(texto)[0],
+                        "mensagens_agente": msgs_agente(l["id"], l.get("conversa_com_em") or 0),
+                        "rascunho_pendente": _pendente(l["id"])})
+    return sorted(out, key=lambda x: x["t"])
+
+
+# Envio automático das respostas do agente: só com a chave ligada pelo Patrick, só rascunho de resposta
+# do BOOLE, numa conversa que o lead começou, no horário de envio e dentro dos limites do agente.
+# Desliga sozinho se o WhatsApp cair ou a Evolution falhar; só o Patrick religa (pela tela).
+def conversas_teste():
+    """Leads que já receberam resposta do agente aprovada à mão (o teste antes do automático)."""
+    with lock:
+        return len({m["lead_id"] for m in mensagens.values() if m.get("origem") == "boole" and m.get("resposta") and not m.get("auto")})
+
+
+def estado_agente(agora=None):
+    a = config.get("agente_auto") or {}
+    return {"ligado": bool(a.get("ligado")), "motivo": a.get("motivo", ""), "em": a.get("em", 0),
+            "enviadas_hoje": agente_hoje(agora), "limite_dia": AGENTE_LIMITE_DIA, "max_conversa": AGENTE_MAX_CONVERSA,
+            "conversas_teste": conversas_teste(), "meta_teste": AGENTE_TESTE, "fora_horario": fora_horario(agora),
+            "em_conversa": sum(1 for l in leads.values() if com_boole(l))}
+
+
+def ligar_agente(ligado, motivo=""):
+    with lock:
+        config["agente_auto"] = {"ligado": bool(ligado), "motivo": motivo, "em": int(time.time())}
+    salvar_config()
+    if not ligado and motivo:
+        avisar("Envio automático do agente desligado", motivo)
+
+
+def ciclo_agente(agora=None):
+    """Envia no máximo uma resposta do agente por ciclo. Devolve o id do rascunho enviado ou None."""
+    agora = agora or time.time()
+    if not (config.get("agente_auto") or {}).get("ligado"):
+        return None
+    vencer_rascunhos(agora)
+    if fora_horario(agora):
+        return None
+    _, intervalo = regras_envio()
+    with lock:
+        ultimo = max((m["enviado_em"] for m in mensagens.values()), default=0)   # intervalo vale para qualquer envio
+        fila_ag = sorted((r for r in rascunhos.values() if r["estado"] == "pendente" and r.get("origem") == "boole"
+                          and r["tipo"] == "resposta" and not r.get("auto_erro") and r["criado_em"] <= agora - AGENTE_ESPERA),
+                         key=lambda r: r["criado_em"])
+    if not fila_ag or agora - ultimo < intervalo:
+        return None
+    est = evolution_estado()
+    if not est.get("conectado"):
+        ligar_agente(False, f"WhatsApp desconectado ({est.get('estado')}). Confira o número antes de religar.")
+        return None
+    for r in fila_ag:
+        l = leads.get(r["lead_id"])
+        if not com_boole(l):
+            continue   # a conversa voltou para o Patrick: o rascunho fica para ele decidir
+        try:
+            if checar_mao(l, conversa_lead(l)):
+                continue
+        except RuntimeError:
+            return None
+        codigo, corpo = enviar_rascunho(r["id"], auto=True)
+        if codigo == 200:
+            return r["id"]
+        if codigo == 429:   # limite do dia: espera amanhã
+            return None
+        if codigo == 409 and "em andamento" in str(corpo.get("erro")):   # outro envio saindo: tenta no próximo ciclo
+            return None
+        if codigo in (502, 504) or "não conectado" in str(corpo.get("erro")):
+            ligar_agente(False, f"Falha no envio automático: {corpo.get('erro')} Confira o WhatsApp antes de religar.")
+            return None
+        with lock:
+            r["auto_erro"] = corpo.get("erro") or f"HTTP {codigo}"   # não tenta de novo: fica para o Patrick
+            salvar_rascunhos()
+        return None
+    return None
+
+
+def agente_automatico():
+    while True:
+        time.sleep(AGENTE_CICLO)
+        try:
+            ciclo_agente()
+        except Exception as e:  # nunca derruba a thread
+            print(f"[agente] falha no ciclo: {e}", file=sys.stderr)
 
 
 # ── Buscas: criação e agendamento ──────────────────────────────────────────────
@@ -2104,19 +2388,32 @@ def _pendente(lid):
     return any(r["lead_id"] == lid and r["estado"] == "pendente" for r in rascunhos.values())
 
 
-def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="agente"):
-    """Devolve (rascunho, None) ou (None, erro)."""
+def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="agente", expira_em=None):
+    """Devolve (rascunho, None) ou (None, erro). `expira_em`: ISO-8601; depois disso o rascunho vence."""
     texto = str(texto or "").strip()
     if tipo not in TIPOS_RASC:
         return None, "Tipo inválido: use primeiro, followup ou resposta."
     if not texto or len(texto) > 2000:
         return None, "Mensagem vazia ou com mais de 2000 caracteres."
+    expira = None
+    if expira_em is not None:
+        expira, erro = _quando(expira_em, "expira_em", futuro=True)
+        if erro:
+            return None, erro
     agora = time.time()
+    vencer_rascunhos(agora)
     with lock:
         l = leads.get(lid)
         erro = pode_rascunho(l, tipo)
         if erro:
             return None, erro
+        if tipo == "resposta" and origem == "boole":
+            barra = bloqueio_agente(l)
+            if barra and barra[0] == 409:   # o limite do dia não impede preparar: só o envio espera
+                return None, barra[1]["erro"]
+        elif tipo == "resposta" and origem == "agente" and com_boole(l):
+            return None, ("Este lead está em conversa com o agente do BOOLE. Para responder você, "
+                          "passe a conversa para o Patrick no painel (ou escreva pela tela).")
         if _pendente(lid):
             return None, "Já existe um rascunho pendente para este lead."
         pend = [r for r in rascunhos.values() if r["estado"] == "pendente"]
@@ -2132,7 +2429,7 @@ def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="
         rid = uuid.uuid4().hex[:12]
         rascunhos[rid] = {"id": rid, "lead_id": lid, "texto": texto, "tipo": tipo, "modelo": t["id"] if t else None,
                           "motivo": str(motivo or motivo_lead(l))[:300], "origem": origem if origem in ORIGENS_RASC else "agente",
-                          "estado": "pendente", "criado_em": agora}
+                          "estado": "pendente", "criado_em": agora} | ({"expira_em": int(expira)} if expira else {})
         salvar_rascunhos()
         return rascunhos[rid], None
 
@@ -2251,12 +2548,13 @@ def rascunho_publico(r):
     l = leads.get(r["lead_id"]) or {}
     ok = pode_rascunho(l, r["tipo"]) if r["estado"] == "pendente" else None
     prazo = prazo_do_lead(r["lead_id"]) if r["tipo"] == "followup" and r["estado"] == "pendente" else None
-    return r | {"lead": {k: l.get(k) for k in ("nome", "categoria", "bairro", "cidade", "uf", "site", "nota", "avaliacoes", "status", "maps")},
+    return r | {"lead": {k: l.get(k) for k in ("nome", "categoria", "bairro", "cidade", "uf", "site", "nota", "avaliacoes", "status", "maps", "conversa_com")},
                 "invalido": ok, "prazo": prazo}
 
 
 def lista_rascunhos(estado="pendente"):
     """Em ordem de criação, mas follow-up perto de perder o prazo vem primeiro (o mais curto antes)."""
+    vencer_rascunhos()
     with lock:
         rs = [rascunho_publico(r) for r in rascunhos.values() if estado == "todos" or r["estado"] == estado]
     urg = lambda r: (0, r["prazo"]["vence_em"]) if r["prazo"] and r["prazo"]["urgente"] and not r["invalido"] else (1, 0)
@@ -2338,8 +2636,10 @@ def gerar_rascunhos(tipo="primeiro", n=10, cidade="", sem_site=False, com_site=F
     return criados, erros
 
 
-def enviar_rascunho(rid, texto=None, fora_horario_ok=False):
-    """Chamado só pela tela Aprovar (o handler confere que veio do navegador)."""
+def enviar_rascunho(rid, texto=None, fora_horario_ok=False, auto=False):
+    """Chamado pela tela Aprovar (o handler confere que veio do navegador) ou, com `auto`, pelo envio
+    automático das respostas do agente (ciclo_agente, com a chave ligada pelo Patrick)."""
+    vencer_rascunhos()
     with lock:
         r = rascunhos.get(rid)
         prospeccao = bool(r and r["estado"] == "pendente" and r["tipo"] != "resposta")
@@ -2348,6 +2648,8 @@ def enviar_rascunho(rid, texto=None, fora_horario_ok=False):
         return 409, {"erro": motivo, "fora_horario": True}
     with lock:
         r = rascunhos.get(rid)
+        if r and r["estado"] == "vencido":
+            return 410, {"erro": "Este rascunho venceu (os horários oferecidos já iam passar). O agente prepara outro."}
         if not r or r["estado"] != "pendente":
             return 404, {"erro": "Rascunho não encontrado ou já resolvido."}
         if texto is not None:
@@ -2355,10 +2657,13 @@ def enviar_rascunho(rid, texto=None, fora_horario_ok=False):
             if texto != r["texto"]:
                 r["texto"], r["editado"] = texto, True
         lid, txt, tipo, modelo, anexo = r["lead_id"], r["texto"], r["tipo"], r.get("modelo"), r.get("anexo")
-    codigo, corpo = enviar_whatsapp(lid, txt, tipo == "followup", modelo, tipo == "resposta", anexo)
+        origem, editado = r.get("origem", ""), bool(r.get("editado"))
+    codigo, corpo = enviar_whatsapp(lid, txt, tipo == "followup", modelo, tipo == "resposta", anexo, origem, editado, auto)
     with lock:
         if codigo == 200 or corpo.get("incerto"):
             r["estado"], r["resolvido_em"] = ("enviado" if codigo == 200 else "incerto"), time.time()
+            if auto:
+                r["auto"] = True
         else:
             r["erro"] = corpo.get("erro")
         salvar_rascunhos()
@@ -2457,6 +2762,7 @@ def respostas_para_tratar():
             out.append({"lead_id": lid, "nome": l["nome"], "status": l["status"], "categoria": l.get("categoria", ""),
                         "cidade": l.get("cidade", ""), "resposta": texto, "t": r["t"],
                         "classe": classe, "rotulo": rotulo, "acao": acao, "dica": dica,
+                        "conversa_com": l.get("conversa_com") or "patrick",
                         "rascunho_pendente": _pendente(lid)})
     return sorted(out, key=lambda x: -x["t"])
 
@@ -3199,7 +3505,8 @@ class H(BaseHTTPRequestHandler):
             return 401, {"erro": "Token ausente ou inválido (cabeçalho X-Boole-Token)."}
         rota = self._rota()
         lead = re.fullmatch(r"/api/leads/[\w-]+", rota)
-        if not ((self.command == "GET" and (rota == "/api/leads" or lead))
+        conversa = re.fullmatch(r"/api/leads/[\w-]+/conversa", rota)
+        if not ((self.command == "GET" and (rota == "/api/leads" or lead or conversa or rota == "/api/respostas"))
                 or (self.command == "PATCH" and lead) or (self.command == "POST" and rota == "/api/leads")
                 or (self.command == "GET" and rota == "/api/candidatos")
                 or (self.command == "POST" and rota == "/api/rascunhos")):   # só cria; enviar fica de fora
@@ -3259,7 +3566,16 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 return self._envia(200, config.get("agendas", []))
         if path == "/api/respostas":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if getattr(self.server, "boole", False) or "desde" in q:   # o agente só vê as conversas dele
+                try:
+                    desde = float(q.get("desde", ["0"])[0])
+                except ValueError:
+                    return self._envia(400, {"erro": "desde deve ser um timestamp Unix em segundos."})
+                return self._envia(200, respostas_boole(desde))
             return self._envia(200, respostas_para_tratar())
+        if path == "/api/agente":
+            return self._envia(200, estado_agente())
         if path == "/api/resumo":
             return self._envia(200, resumo_dia())
         if path in ("/api/rascunhos", "/api/candidatos"):
@@ -3327,8 +3643,15 @@ class H(BaseHTTPRequestHandler):
             except ValueError:
                 n = 40
             try:
+                conversa = conversa_lead(l, n)
+                checar_mao(l, conversa)   # o Patrick escreveu no celular: a conversa volta para ele
+                for x in conversa:
+                    x["autor"] = autor_msg(x)
                 return self._envia(200, {"lead_id": l["id"], "nome": l["nome"], "status": l["status"],
-                                         "vinculada": bool(l.get("chat_lid")), "mensagens": conversa_lead(l, n)})
+                                         "vinculada": bool(l.get("chat_lid")), "mensagens": conversa,
+                                         "conversa_com": l.get("conversa_com") or "patrick",
+                                         "mensagens_agente": msgs_agente(l["id"], l.get("conversa_com_em") or 0),
+                                         "max_agente": AGENTE_MAX_CONVERSA})
             except RuntimeError as e:
                 return self._envia(502, {"erro": str(e)})
         m = re.fullmatch(r"/api/leads/([\w-]+)", path)
@@ -3409,7 +3732,8 @@ class H(BaseHTTPRequestHandler):
                     continue
                 r, erro = criar_rascunho(str(it.get("lead_id") or ""), it.get("texto"), it.get("tipo") or "primeiro",
                                          it.get("modelo"), it.get("motivo") or "",
-                                         "boole" if boole else "painel" if it.get("origem") == "painel" else "agente")
+                                         "boole" if boole else "painel" if it.get("origem") == "painel" else "agente",
+                                         it.get("expira_em"))
                 if r and isinstance(it.get("anexo"), dict):   # {"nome", "base64"}: falhou, o rascunho não fica
                     codigo, corpo = anexar(r["id"], it["anexo"].get("nome"), it["anexo"].get("base64"))
                     if codigo != 200:
@@ -3635,14 +3959,30 @@ class H(BaseHTTPRequestHandler):
             return self._envia(400, {"erro": "Corpo não é um JSON válido."})
         if not isinstance(d, dict):
             return self._envia(400, {"erro": "O corpo deve ser um objeto JSON."})
-        if getattr(self.server, "boole", False) and set(d) != {"auditoria"}:
-            # o BOOLE só grava auditoria: status, dados e observações continuam com o dono
-            return self._envia(403, {"erro": "Pelo BOOLE, o PATCH aceita só o campo auditoria."})
-        auditoria = None
+        boole = getattr(self.server, "boole", False)
+        if boole and (not d or set(d) - {"auditoria", "qualificacao", "pediu_parar"}):
+            # o BOOLE grava auditoria e o resultado do agente: status, dados e observações continuam com o dono
+            return self._envia(403, {"erro": "Pelo BOOLE, o PATCH aceita só auditoria, qualificacao e pediu_parar."})
+        auditoria = quali = None
         if "auditoria" in d:
             auditoria, erro = validar_auditoria(d["auditoria"])
             if erro:
                 return self._envia(400, {"erro": erro})
+        if "qualificacao" in d:
+            quali, erro = validar_qualificacao(d["qualificacao"])
+            if erro:
+                return self._envia(400, {"erro": erro})
+        if "pediu_parar" in d and not isinstance(d["pediu_parar"], bool):
+            return self._envia(400, {"erro": "pediu_parar deve ser true ou false."})
+        if boole and quali and not com_boole(l) and not d.get("pediu_parar"):   # pedido de parar vale sempre
+            return self._envia(409, {"erro": "A conversa com este lead está com o Patrick: o agente não qualifica mais."})
+        if not boole and "conversa_com" in d:
+            if d["conversa_com"] not in CONVERSA_COM:
+                return self._envia(400, {"erro": "conversa_com deve ser patrick ou boole."})
+            if d["conversa_com"] == "boole" and lead_bloqueado(l):
+                return self._envia(409, {"erro": MSG_BLOQUEADO})
+            with lock:
+                passar_conversa(l, d["conversa_com"], "mudado por você no painel")
         if isinstance(d.get("dados"), dict):
             erro = editar_dados(l, d["dados"])
             if erro:
@@ -3665,10 +4005,23 @@ class H(BaseHTTPRequestHandler):
             if auditoria:
                 l["auditoria"] = auditoria
                 registrar(l, "auditoria", f"Auditoria gerada: nota {auditoria['nota']:.1f}".replace(".", ","))
+        if quali or d.get("pediu_parar"):
+            aplicar_qualificacao(l, quali, d.get("pediu_parar") is True)
         salvar_leads()
         self._envia(200, l)
 
     def do_PUT(self):
+        if self._rota() == "/api/agente":   # chave do envio automático: só pela tela, com o clique do Patrick
+            if not self._do_navegador():
+                return self._envia(403, {"erro": "A chave do envio automático só muda pela tela Configurações do painel."})
+            d = self._corpo()
+            if not isinstance(d.get("ligado"), bool):
+                return self._envia(400, {"erro": "Informe ligado: true ou false."})
+            if d["ligado"] and conversas_teste() < AGENTE_TESTE:
+                return self._envia(409, {"erro": f"Aprove à mão as respostas do agente em {AGENTE_TESTE} conversas antes "
+                                                  f"de ligar o automático ({conversas_teste()} até agora)."})
+            ligar_agente(d["ligado"], "" if d["ligado"] else "desligado por você")
+            return self._envia(200, estado_agente())
         if self._rota() == "/api/envio":
             d = self._corpo()
             try:
@@ -3787,6 +4140,7 @@ def main():
     threading.Thread(target=acompanhar_mensagens, daemon=True).start()
     threading.Thread(target=backups_diarios, daemon=True).start()
     threading.Thread(target=agendador, daemon=True).start()
+    threading.Thread(target=agente_automatico, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     try:  # o navegador pode resolver "localhost" como ::1 (IPv6); continua só local
         class H6(ThreadingHTTPServer):
