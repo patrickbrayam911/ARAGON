@@ -763,6 +763,37 @@ class AgenteBoole(BooleBase):
         self.assertEqual((a["status"], a["retorno"], a["conversa_com"]), ("reuniao", "2027-01-10", "patrick"))
         self.assertEqual(self.rb("PATCH", "/api/leads/A", {"qualificacao": q2})[0], 409)   # conversa já é do Patrick
 
+    def test_fim_com_ultima_mensagem_pendente(self):
+        q = {"classe": "quente", "motivo": "marcou reunião", "reuniao_em": None, "retorno_em": None, "fim": True}
+        # 1) rascunho final aprovado: só depois dele a conversa volta para o Patrick
+        _, r = self.rascunho(texto="Combinado! Fica marcado para segunda às 10h.")
+        rid = r["criados"][0]["id"]
+        self.assertEqual(self.rb("PATCH", "/api/leads/A", {"qualificacao": q})[0], 200)
+        a = srv.leads["A"]
+        self.assertEqual((a["conversa_com"], a["encerrar_apos"]), ("boole", rid))
+        self.assertIn("encerrou", self.rascunho(texto="Mais uma")[1]["erros"][0]["erro"])   # nada novo depois do fim
+        self.assertEqual(srv.respostas_boole(), [])
+        self.assertEqual(self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True})[0], 200)
+        self.assertEqual(a["conversa_com"], "patrick")
+        self.assertNotIn("encerrar_apos", a)
+        self.assertEqual(srv.mensagens[[k for k in srv.mensagens if k != "E1"][0]]["origem"], "boole")
+        # 2) rascunho final descartado: a conversa também volta
+        a.update(conversa_com="boole", conversa_com_em=time.time())
+        _, r = self.rascunho(texto="Tudo bem, obrigado pelo retorno.")
+        rid = r["criados"][0]["id"]
+        self.rb("PATCH", "/api/leads/A", {"qualificacao": q})
+        self.assertEqual(a["conversa_com"], "boole")
+        self.req("POST", f"/api/rascunhos/{rid}/descartar")
+        self.assertEqual(a["conversa_com"], "patrick")
+        # 3) rascunho final vencido: também volta
+        a.update(conversa_com="boole", conversa_com_em=time.time())
+        _, r = self.rascunho(texto="Até mais.")
+        rid = r["criados"][0]["id"]
+        self.rb("PATCH", "/api/leads/A", {"qualificacao": q})
+        srv.rascunhos[rid]["expira_em"] = time.time() - 1
+        srv.vencer_rascunhos()
+        self.assertEqual(a["conversa_com"], "patrick")
+
     def test_pediu_parar_bloqueia(self):
         self.rascunho()
         self.assertEqual(self.rb("PATCH", "/api/leads/A", {"pediu_parar": "sim"})[0], 400)

@@ -278,7 +278,7 @@ curl -s -H "X-Boole-Token: $CRM_TOKEN" "$CRM_URL/api/respostas?desde=1765950000"
 | `motivo` | Opcional, até 300 caracteres. |
 | `reuniao_em` | `null` ou data e hora ISO-8601 (sem fuso vale Brasília). Leva o lead para **Reunião marcada** (se estiver em Novo, Contatado ou Respondeu) e registra no histórico. |
 | `retorno_em` | `null` ou ISO-8601. Vira o **retorno** do painel (o dia aparece em "O que fazer agora"). |
-| `fim` | `true` ou `false` (padrão). `true` devolve a conversa ao Patrick. |
+| `fim` | `true` ou `false` (padrão). `true` devolve a conversa ao Patrick. Se houver um rascunho `resposta` do BOOLE pendente para o lead (a mensagem de despedida, criada **antes** do PATCH), ele continua valendo, para aprovação à mão ou envio automático, e a conversa só volta ao Patrick quando ele sai, é descartado ou vence. Nesse meio-tempo o lead some de `/api/respostas` e um novo rascunho `resposta` é recusado. Ordem: `POST /api/rascunhos` com a última mensagem e depois `PATCH` com `fim: true`. |
 | `t` | Opcional. Timestamp Unix em segundos; padrão é agora. |
 
 Outros campos dentro de `qualificacao` dão 400. Num lead com a conversa já com o Patrick, dá 409.

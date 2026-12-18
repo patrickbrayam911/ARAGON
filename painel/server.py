@@ -1774,9 +1774,19 @@ def passar_conversa(l, para, motivo):
     if (l.get("conversa_com") or "patrick") == para:
         return False
     l["conversa_com"], l["conversa_com_em"] = para, time.time()
+    l.pop("encerrar_apos", None)
     registrar(l, "nota", ("Conversa com o agente do BOOLE" if para == "boole" else "Conversa voltou para o Patrick") +
               (f": {motivo}" if motivo else ""))
     return True
+
+
+def encerrar_se_pronto(l):
+    """O agente mandou fim: true com a última mensagem ainda pendente: a conversa só volta para o
+    Patrick quando esse rascunho sai, é descartado ou vence. Chamar com o lock. True se mudou."""
+    rid = l and l.get("encerrar_apos")
+    if not rid or (rascunhos.get(rid) or {}).get("estado") == "pendente":
+        return False
+    return passar_conversa(l, "patrick", "o agente encerrou a conversa")
 
 
 def landing_inicial(l):
@@ -1869,8 +1879,11 @@ def vencer_rascunhos(agora=None):
         vencidos = [r for r in rascunhos.values() if r["estado"] == "pendente" and r.get("expira_em") and r["expira_em"] <= agora]
         for r in vencidos:
             r["estado"], r["resolvido_em"] = "vencido", agora
+        mudou = [l for l in {r["lead_id"] for r in vencidos} if encerrar_se_pronto(leads.get(l))]
         if vencidos:
             salvar_rascunhos()
+    if mudou:
+        salvar_leads()
     return len(vencidos)
 
 
@@ -1919,7 +1932,15 @@ def aplicar_qualificacao(l, q, pediu_parar=False):
                     registrar(l, "status", f"Status: {NOME_STATUS['reuniao']}")
             if q["retorno_em"]:
                 marcar_retorno(l, q["retorno_em"][:10], "combinado pelo agente")
-            if q["fim"]:
+            if q["fim"] and com_boole(l):
+                final = [r for r in rascunhos.values() if r["lead_id"] == l["id"] and r["estado"] == "pendente"
+                         and r.get("origem") == "boole" and r["tipo"] == "resposta"]
+                if final:   # a última mensagem ainda vai sair: a conversa volta para o Patrick depois dela
+                    l["encerrar_apos"] = max(final, key=lambda r: r["criado_em"])["id"]
+                    registrar(l, "nota", "O agente encerrou a conversa: ela volta para o Patrick depois da última mensagem")
+                else:
+                    passar_conversa(l, "patrick", "o agente encerrou a conversa")
+            elif q["fim"]:
                 passar_conversa(l, "patrick", "o agente encerrou a conversa")
         if pediu_parar:
             passar_conversa(l, "patrick", "pediu para parar")
@@ -1938,7 +1959,7 @@ def respostas_boole(desde=0):
     with lock:
         out = []
         for l in leads.values():
-            if not com_boole(l) or lead_bloqueado(l):
+            if not com_boole(l) or lead_bloqueado(l) or l.get("encerrar_apos"):
                 continue
             reais = [r for r in respostas_lead(l["id"]) if not r["auto"]]
             if not reais or reais[-1]["t"] <= desde:
@@ -2423,6 +2444,8 @@ def criar_rascunho(lid, texto, tipo="primeiro", modelo=None, motivo="", origem="
         if erro:
             return None, erro
         if tipo == "resposta" and origem == "boole":
+            if l.get("encerrar_apos"):
+                return None, "O agente já encerrou esta conversa (fim: true). A última mensagem espera aprovação."
             barra = bloqueio_agente(l)
             if barra and barra[0] == 409:   # o limite do dia não impede preparar: só o envio espera
                 return None, barra[1]["erro"]
@@ -2682,6 +2705,9 @@ def enviar_rascunho(rid, texto=None, fora_horario_ok=False, auto=False):
         else:
             r["erro"] = corpo.get("erro")
         salvar_rascunhos()
+        mudou = encerrar_se_pronto(leads.get(lid))
+    if mudou:
+        salvar_leads()
     return codigo, corpo | {"rascunho": rascunho_publico(r)}
 
 
@@ -3787,6 +3813,9 @@ class H(BaseHTTPRequestHandler):
                     r["estado"], r["resolvido_em"] = "descartado", time.time()
                     a = r.pop("anexo", None)
                     salvar_rascunhos()
+                    mudou = encerrar_se_pronto(leads.get(r["lead_id"]))
+                if mudou:
+                    salvar_leads()
                 if a:
                     _apaga_anexo(a)
                 return self._envia(200, rascunho_publico(r))
