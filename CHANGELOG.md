@@ -17,6 +17,7 @@ Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh
 - **Limites do agente:** até 8 mensagens por conversa e 20 respostas por dia, separado do limite de primeiro contato.
 - **Rascunho com validade:** resposta que oferece horários vence sozinha; em Aprovar envios aparece "Vence dd/mm hh:mm" e, depois disso, ela sai da fila.
 - **Envio automático das respostas (opcional):** em **Configurações → Agente do BOOLE**. Libera depois de você aprovar à mão as respostas do agente em 10 conversas. Só respostas do agente em conversas que ele começou, no horário de envio e com o intervalo mínimo. Primeiro contato e follow-up continuam com o seu clique. Desliga sozinho e avisa se o WhatsApp cair ou um envio falhar; só você religa.
+- **Link da auditoria configurável:** o endereço aceito nos links de auditoria do BOOLE saiu do código e virou a variável `BOOLE_AUDITORIA_LINK` (em `~/.config/aragon/boole.env` no serviço Linux, ou no `.env`). Sem ela, o painel recusa a auditoria e explica o motivo.
 - Contrato atualizado em `docs/API-BOOLE.md`.
 
 ## [1.5.0] - 2026-12-17

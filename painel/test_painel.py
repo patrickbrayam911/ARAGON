@@ -10,6 +10,7 @@ _spec = importlib.util.spec_from_file_location(
     "server", os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py"))
 srv = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(srv)
+srv.AUDITORIA_LINK = "https://maquina.exemplo.ts.net:8443/webhook/auditoria/"   # endereço fictício
 
 
 class Base(unittest.TestCase):
@@ -587,7 +588,7 @@ class Boole(BooleBase):
 
     def test_auditoria_invalida_400(self):
         invalidos = [self.aud(nota=10.5), self.aud(nota=-1), self.aud(nota=6.55), self.aud(nota="7"), self.aud(nota=True),
-                     self.aud(link="https://outro.site/webhook/auditoria/x"), self.aud(link="http://maquina.exemplo.ts.net:8443/webhook/auditoria/x"),
+                     self.aud(link="https://outro.site/webhook/auditoria/x"), self.aud(link="http" + srv.AUDITORIA_LINK[5:] + "x"),
                      self.aud(link=srv.AUDITORIA_LINK), self.aud(gerada_em=1765900000000), self.aud(gerada_em="ontem"),
                      self.aud(resumo="x" * 501), self.aud(extra=1), {"auditoria": "6.5"}]
         for corpo in invalidos:
@@ -597,6 +598,15 @@ class Boole(BooleBase):
         self.assertEqual(self.rb("PATCH", "/api/leads/A", {"auditoria": sem})[0], 400)
         self.assertNotIn("auditoria", srv.leads["A"])
         self.assertEqual(srv.leads["A"]["historico"], [])
+
+    def test_auditoria_sem_endereco_configurado_400(self):
+        antes, srv.AUDITORIA_LINK = srv.AUDITORIA_LINK, ""
+        try:
+            c, r = self.rb("PATCH", "/api/leads/A", self.aud())
+            self.assertEqual(c, 400); self.assertIn("BOOLE_AUDITORIA_LINK", r["erro"])
+            self.assertNotIn("auditoria", srv.leads["A"])
+        finally:
+            srv.AUDITORIA_LINK = antes
 
     def test_origem(self):
         c, l = self.req("POST", "/api/leads", {"nome": "Manual", "whatsapp": "(48) 99777-4321"})

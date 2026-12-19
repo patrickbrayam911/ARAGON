@@ -14,7 +14,7 @@ Contrato entre o painel CRM (ARAGON) e o n8n do projeto BOOLE. Este arquivo vale
 - `172.30.0.1` é o gateway da rede Docker do BOOLE (`172.30.0.0/24`). O CRM escuta nesse IP só quando a rede existe; ele tenta de novo a cada 30 s, então não importa a ordem em que o Docker e o CRM sobem.
 - O CRM **não** escuta em `0.0.0.0` nem no IP da rede Wi-Fi. De fora do notebook não há acesso.
 - O token fica no `infra/.env` do BOOLE como `CRM_TOKEN`, e a URL como `CRM_URL=http://172.30.0.1:8090`. Não versionar o token.
-- Do lado do CRM, o token é a variável `BOOLE_TOKEN`, lida de `~/.config/aragon/boole.env` pelo serviço `aragon-painel`. Sem ela, o listener `172.30.0.1` não sobe.
+- Do lado do CRM, o token é a variável `BOOLE_TOKEN`, lida de `~/.config/aragon/boole.env` pelo serviço `aragon-painel`. Sem ela, o listener `172.30.0.1` não sobe. No mesmo arquivo fica `BOOLE_AUDITORIA_LINK`, o começo do link de auditoria do BOOLE (o endereço da máquina na rede Tailscale, que não entra no código).
 
 ## Rotas liberadas
 
@@ -108,7 +108,7 @@ Pelo BOOLE, o corpo aceita só `auditoria`, `qualificacao` e `pediu_parar`, junt
 | Campo | Regra |
 |---|---|
 | `nota` | Número de 0 a 10, no máximo uma casa decimal (`6.5` sim, `6.55` não). Obrigatório. Texto (`"6.5"`) é recusado. |
-| `link` | Obrigatório. Começa por `https://maquina.exemplo.ts.net:8443/webhook/auditoria/` e tem algo depois. Até 500 caracteres, sem espaços, aspas ou `<>`. |
+| `link` | Obrigatório. Começa pelo endereço da variável `BOOLE_AUDITORIA_LINK` do CRM (no exemplo, `https://maquina.exemplo.ts.net:8443/webhook/auditoria/`) e tem algo depois. Sem a variável, toda auditoria dá 400. Até 500 caracteres, sem espaços, aspas ou `<>`. |
 | `gerada_em` | Obrigatório. Timestamp Unix em **segundos** (inteiro ou decimal; milissegundos são recusados). Não pode estar mais de 1 dia no futuro. |
 | `resumo` | Opcional. Texto de até 500 caracteres. |
 

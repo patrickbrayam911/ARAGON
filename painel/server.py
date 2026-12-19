@@ -44,7 +44,7 @@ PORT = int(os.environ.get("PAINEL_PORT", "8090"))
 BOOLE_IP = os.environ.get("BOOLE_IP", "172.30.0.1")
 BOOLE_MAX_ITENS = 30       # candidatos por consulta e rascunhos por chamada pelo listener do BOOLE
 BOOLE_TENTA_A_CADA = 30   # s entre tentativas de bind enquanto a rede Docker do BOOLE não existe
-AUDITORIA_LINK = "https://maquina.exemplo.ts.net:8443/webhook/auditoria/"
+AUDITORIA_LINK = os.environ.get("BOOLE_AUDITORIA_LINK", "").strip()   # começo do link de auditoria do BOOLE (config local)
 ORIGENS_LEAD = ("scraping", "landing")
 VERSAO = "1.6.0"   # mudou? registre no CHANGELOG.md
 DADOS = os.path.join(HERE, "dados")
@@ -789,6 +789,8 @@ def validar_auditoria(a):
         return None, "auditoria.nota deve ser um número de 0 a 10."
     if abs(round(nota, 1) - nota) > 1e-9:
         return None, "auditoria.nota aceita no máximo uma casa decimal (ex.: 6.5)."
+    if not AUDITORIA_LINK:
+        return None, "auditoria: o CRM não tem BOOLE_AUDITORIA_LINK configurado."
     if (not isinstance(link, str) or not link.startswith(AUDITORIA_LINK) or len(link) == len(AUDITORIA_LINK)
             or len(link) > 500 or any(c.isspace() or c in '"<>\\' for c in link)):
         return None, f"auditoria.link deve começar por {AUDITORIA_LINK} (com o token da auditoria depois)."
