@@ -651,6 +651,8 @@ class AgenteBoole(BooleBase):
         self.assertEqual(self.req("POST", f"/api/rascunhos/{rid}/enviar", {"confirmado": True})[0], 200)
         self.assertEqual(srv.leads[l["id"]]["conversa_com"], "boole")
         self.assertTrue(any("pediu contato pela landing page" in h["txt"] for h in srv.leads[l["id"]]["historico"]))
+        lead = srv.leads[l["id"]]
+        self.assertEqual(srv.msgs_agente(l["id"], lead["conversa_com_em"]), 1)   # a mensagem da landing entra no limite
         # lead da landing que já recebeu mensagem e voltou para o Patrick não entra de novo
         srv.leads[l["id"]]["conversa_com"] = "patrick"
         self.assertIn("está com o Patrick", self.rascunho(l["id"])[1]["erros"][0]["erro"])

@@ -1707,7 +1707,7 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
                                   "status": "", "status_em": agora, "chat_jid": None, "respostas": [],
                                   "verificado_em": 0, "incerto": True, "followup": followup, "resposta": resposta} | modelo | anexo_reg | marca
                 salvar_mensagens()
-                dono_da_conversa(l, origem, followup, resposta, landing)
+                dono_da_conversa(l, origem, followup, resposta, landing, agora)
                 registrar(l, "nota", ("Follow-up" if followup else "Resposta" if resposta else "Envio") +
                           (f" com o arquivo {anexo['nome']}" if anexo else "") +
                           " pelo WhatsApp com resultado incerto (sem resposta da Evolution API)")
@@ -1730,7 +1730,7 @@ def enviar_whatsapp(lid, texto, followup=False, modelo_id=None, resposta=False, 
                       (f", com o arquivo {anexo['nome']}" if anexo else "") +
                       (" (escrita pelo agente do BOOLE, envio automático)" if do_agente and auto else
                        " (escrita pelo agente do BOOLE)" if do_agente else ""))
-            dono_da_conversa(l, origem, followup, resposta, landing)
+            dono_da_conversa(l, origem, followup, resposta, landing, agora)
             if resposta and l.get("retorno") and l["retorno"] <= _hoje():   # o retorno combinado foi feito
                 l.pop("retorno"); l.pop("retorno_nota", None)
             if l["status"] == "novo" and config.get("auto_contatado", True):
@@ -1769,11 +1769,12 @@ def com_boole(l):
     return bool(l) and l.get("conversa_com") == "boole"
 
 
-def passar_conversa(l, para, motivo):
-    """Muda quem conversa com o lead e registra no histórico. Chamar com o lock."""
+def passar_conversa(l, para, motivo, desde=None):
+    """Muda quem conversa com o lead e registra no histórico. `desde` conta o início da conversa a partir
+    de um envio já feito (a primeira mensagem do agente à landing entra no limite de 8). Chamar com o lock."""
     if (l.get("conversa_com") or "patrick") == para:
         return False
-    l["conversa_com"], l["conversa_com_em"] = para, time.time()
+    l["conversa_com"], l["conversa_com_em"] = para, desde or time.time()
     l.pop("encerrar_apos", None)
     registrar(l, "nota", ("Conversa com o agente do BOOLE" if para == "boole" else "Conversa voltou para o Patrick") +
               (f": {motivo}" if motivo else ""))
@@ -1799,14 +1800,14 @@ def landing_inicial(l):
             not any(e["tipo"] == "whatsapp" for e in l.get("historico", []))
 
 
-def dono_da_conversa(l, origem, followup, resposta, landing=False):
+def dono_da_conversa(l, origem, followup, resposta, landing=False, enviado_em=None):
     """Depois de um envio: primeiro contato do BOOLE (ou a primeira resposta a quem veio da landing)
     entrega a conversa ao agente; resposta que não veio do agente devolve a conversa ao Patrick.
     Chamar com o lock."""
     if origem == "boole" and not followup and not resposta:
         passar_conversa(l, "boole", "primeiro contato preparado pelo BOOLE")
     elif landing and origem == "boole" and resposta:
-        passar_conversa(l, "boole", "pediu contato pela landing page")
+        passar_conversa(l, "boole", "pediu contato pela landing page", enviado_em)
     elif resposta and origem != "boole" and com_boole(l):
         passar_conversa(l, "patrick", "você respondeu pelo painel")
 
