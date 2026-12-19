@@ -10,6 +10,7 @@ Para atualizar: `git pull`, depois reinicie o painel (`scripts/painel-servico.sh
 - **Um agente por conversa:** quando você aprova um primeiro contato preparado pelo BOOLE, quem responde aquele lead passa a ser o agente dele, falando em seu nome. A ficha do lead mostra quem responde e tem o botão **Assumir a conversa** (ou **Devolver ao agente**).
 - **A conversa volta para você sozinha** quando você responde pelo painel, escreve direto no celular, o agente encerra ou o lead pede para parar. Os dois nunca falam ao mesmo tempo.
 - **Qualificação na ficha:** o agente grava quente, morno ou frio com o motivo. Reunião marcada por ele leva o lead para **Reunião marcada**; retorno combinado vira o retorno do painel.
+- **Privacidade:** o BOOLE só lê a parte da conversa que é do agente. As mensagens antigas com o número ficam só no painel.
 - **Última mensagem do agente:** quando o agente encerra a conversa, a mensagem de despedida que ainda espera aprovação continua valendo. A conversa volta para você depois que ela sai, é descartada ou vence.
 - **Quem pede contato pela landing page** também entra na conversa do agente quando você aprova a primeira resposta preparada pelo BOOLE.
 - **Pedido de parar:** o agente também bloqueia o número de quem pede para não receber mensagens, como você faz pelo painel.

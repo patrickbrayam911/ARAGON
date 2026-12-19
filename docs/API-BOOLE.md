@@ -228,6 +228,8 @@ Um agente por conversa. O CRM guarda quem responde ao lead em `conversa_com` e a
 
 As últimas mensagens da conversa com o lead, lidas da Evolution, da mais antiga para a mais nova. `n` é quantas (padrão 40).
 
+**Só a parte do agente.** Pelo token do BOOLE, a conversa vem cortada: começa no envio que abriu a conversa do agente (primeiro contato do BOOLE, primeira resposta à landing ou, se o Patrick passou a conversa pelo botão, a última mensagem enviada antes disso) e, depois que a conversa volta para o Patrick, termina nessa volta. O que vem antes (conversa antiga do Patrick com o número) não é entregue. Lead que nunca esteve com o agente vem com `mensagens: []`. O `n` vale antes do corte. Na tela do painel a conversa continua inteira.
+
 ```bash
 curl -s -H "X-Boole-Token: $CRM_TOKEN" "$CRM_URL/api/leads/a1b2c3d4e5/conversa?n=20"
 ```

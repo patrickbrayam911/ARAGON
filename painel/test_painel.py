@@ -688,6 +688,28 @@ class AgenteBoole(BooleBase):
         srv.leads["A"]["conversa_com"] = "patrick"
         self.assertEqual(self.rb("GET", "/api/respostas?desde=0")[1], [])   # só conversas do agente
 
+    def test_boole_le_so_a_conversa_do_agente(self):
+        self.recentes.append(rec("V1", True, self.jid, self.t - 86400 * 20, "Conversa antiga e pessoal", self.alt))
+        self.recentes.append(rec("V2", False, self.jid, self.t - 86400 * 20 + 60, "Para de me mandar mensagem", self.alt))
+        textos = lambda conv: [x["texto"] for x in conv["mensagens"]]
+        _, conv = self.rb("GET", "/api/leads/A/conversa")
+        self.assertEqual(textos(conv), ["Oi, vi o perfil de vocês", "Quanto fica um site?"])
+        _, local = self.req("GET", "/api/leads/A/conversa")   # o Patrick vê tudo
+        self.assertIn("Para de me mandar mensagem", textos(local))
+        # depois que a conversa volta para o Patrick, o BOOLE não lê o que vem depois
+        with srv.lock:
+            srv.passar_conversa(srv.leads["A"], "patrick", "teste")
+        self.recentes.insert(0, rec("D1", False, self.jid, time.time() + 600, "Dado novo para o Patrick", self.alt))
+        _, conv = self.rb("GET", "/api/leads/A/conversa")
+        self.assertNotIn("Dado novo para o Patrick", textos(conv))
+        self.assertIn("Quanto fica um site?", textos(conv))
+        # lead que nunca esteve com o agente: nada
+        srv.leads["B"].pop("agente_desde", None)
+        self.assertEqual(self.rb("GET", "/api/leads/B/conversa")[1]["mensagens"], [])
+        # passar de novo ao agente (botão) abre a janela na última mensagem nossa
+        self.req("PATCH", "/api/leads/A", {"conversa_com": "boole"})
+        self.assertEqual(srv.leads["A"]["agente_desde"], srv.mensagens["E1"]["enviado_em"])
+
     def test_mensagem_escrita_no_celular_devolve_a_conversa(self):
         self.recentes.insert(0, rec("C1", True, self.jid, self.t - 60, "Oi, aqui é o Patrick", self.alt))
         _, conv = self.rb("GET", "/api/leads/A/conversa")

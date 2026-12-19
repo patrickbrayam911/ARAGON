@@ -1759,6 +1759,7 @@ AGENTE_MAX_CONVERSA = 8      # mensagens do agente por conversa; a 9ª é recusa
 AGENTE_LIMITE_DIA = 20       # respostas do agente por dia, separado do limite de prospecção
 AGENTE_TESTE = 10            # conversas com resposta do agente aprovada à mão antes de ligar o automático
 AGENTE_ESPERA = 60           # s entre o rascunho chegar e o envio automático (tempo de ler e "digitar")
+JANELA_FOLGA = 60      # segundos de folga entre o relógio do WhatsApp e o do painel
 AGENTE_CICLO = 20            # s entre ciclos do envio automático
 EXPIRA_MAX = 7 * 86400       # expira_em de um rascunho: no máximo 7 dias à frente
 CLASSES_QUALI = ("quente", "morno", "frio")
@@ -1774,7 +1775,12 @@ def passar_conversa(l, para, motivo, desde=None):
     de um envio já feito (a primeira mensagem do agente à landing entra no limite de 8). Chamar com o lock."""
     if (l.get("conversa_com") or "patrick") == para:
         return False
+    if para == "patrick" and not l.get("agente_desde"):   # conversa do agente de antes deste campo
+        l["agente_desde"] = _inicio_antigo(l)
     l["conversa_com"], l["conversa_com_em"] = para, desde or time.time()
+    if para == "boole":   # de onde o BOOLE pode ler a conversa: do envio que a abriu (ou da última mensagem nossa)
+        l["agente_desde"] = desde or max((m["enviado_em"] for m in mensagens.values() if m["lead_id"] == l["id"]),
+                                         default=l["conversa_com_em"])
     l.pop("encerrar_apos", None)
     registrar(l, "nota", ("Conversa com o agente do BOOLE" if para == "boole" else "Conversa voltou para o Patrick") +
               (f": {motivo}" if motivo else ""))
@@ -1788,6 +1794,25 @@ def encerrar_se_pronto(l):
     if not rid or (rascunhos.get(rid) or {}).get("estado") == "pendente":
         return False
     return passar_conversa(l, "patrick", "o agente encerrou a conversa")
+
+
+def _inicio_antigo(l):
+    """Conversa passada ao agente antes de existir agente_desde: começa na última mensagem nossa
+    enviada até a passagem. Chamar com o lock."""
+    antes = [m["enviado_em"] for m in mensagens.values() if m["lead_id"] == l["id"]
+             and m["enviado_em"] <= (l.get("conversa_com_em") or 0)]
+    return max(antes, default=l.get("conversa_com_em") or 0)
+
+
+def janela_boole(l, conversa):
+    """O BOOLE só lê a parte da conversa que é do agente: do envio que a abriu até ela voltar ao Patrick.
+    O que veio antes (conversa antiga do Patrick com o número) são dados pessoais que ele não precisa."""
+    with lock:
+        ini = l.get("agente_desde") or (_inicio_antigo(l) if com_boole(l) else 0)
+        fim = None if com_boole(l) else l.get("conversa_com_em")
+    if not ini:
+        return []
+    return [x for x in conversa if x["t"] >= ini - JANELA_FOLGA and (fim is None or x["t"] <= fim + JANELA_FOLGA)]
 
 
 def landing_inicial(l):
@@ -1805,7 +1830,7 @@ def dono_da_conversa(l, origem, followup, resposta, landing=False, enviado_em=No
     entrega a conversa ao agente; resposta que não veio do agente devolve a conversa ao Patrick.
     Chamar com o lock."""
     if origem == "boole" and not followup and not resposta:
-        passar_conversa(l, "boole", "primeiro contato preparado pelo BOOLE")
+        passar_conversa(l, "boole", "primeiro contato preparado pelo BOOLE", enviado_em)
     elif landing and origem == "boole" and resposta:
         passar_conversa(l, "boole", "pediu contato pela landing page", enviado_em)
     elif resposta and origem != "boole" and com_boole(l):
@@ -3693,6 +3718,8 @@ class H(BaseHTTPRequestHandler):
             try:
                 conversa = conversa_lead(l, n)
                 checar_mao(l, conversa)   # o Patrick escreveu no celular: a conversa volta para ele
+                if getattr(self.server, "boole", False):
+                    conversa = janela_boole(l, conversa)
                 for x in conversa:
                     x["autor"] = autor_msg(x)
                 return self._envia(200, {"lead_id": l["id"], "nome": l["nome"], "status": l["status"],
