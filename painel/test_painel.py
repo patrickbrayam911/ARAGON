@@ -988,9 +988,14 @@ class Bloqueio(ServidorHTTP):
     def test_migra_descartes_antigos(self):
         srv.leads["D"].update(status="descartado", whatsapp="5541997770000",
                               obs="Pediu para não receber mensagens (WhatsApp, 02/12/2026): “pare”")
+        srv.config.pop("bloqueios_migrados", None)
         srv.migrar_bloqueios()
         self.assertTrue(srv.lead_bloqueado(srv.leads["D"]))
         self.assertFalse(srv.lead_bloqueado(srv.leads["E"]))
+        # roda uma vez só: o desbloqueio feito pelo usuário não volta no próximo reinício
+        self.assertEqual(self.req("DELETE", "/api/bloqueados/554197770000")[0], 200)
+        srv.migrar_bloqueios()
+        self.assertFalse(srv.lead_bloqueado(srv.leads["D"]))
 
 
 class FiltroSemSite(Base):

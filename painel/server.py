@@ -3430,11 +3430,17 @@ def bloquear(tel, motivo, lead=None, aplicar=True):
 
 
 def migrar_bloqueios():
-    """Descartes feitos pela aba Mensagens antes da lista de bloqueio existir viram bloqueio."""
+    """Descartes feitos pela aba Mensagens antes da lista de bloqueio existir viram bloqueio. Roda uma
+    vez só: depois disso, um número que o usuário desbloqueou não pode voltar a ser bloqueado no reinício."""
+    if config.get("bloqueios_migrados"):
+        return
     for l in list(leads.values()):
         if l["status"] == "descartado" and "Pediu para não receber mensagens" in (l.get("obs") or ""):
             bloquear(l.get("whatsapp") or l.get("tel_digitos"), "Pediu para não receber mensagens (descarte anterior)",
                      l, aplicar=False)
+    with lock:
+        config["bloqueios_migrados"] = True
+    salvar_config()
 
 
 def desbloquear(k):
