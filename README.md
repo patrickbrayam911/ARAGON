@@ -1,5 +1,8 @@
 # ARAGON — CRM de prospecção local com Google Maps e WhatsApp
 
+> **Este projeto continua no [JUPITER](https://github.com/patrickbrayam911/jupiter-crm).** O ARAGON virou o painel do JUPITER,
+> que traz visual novo, auditoria com IA e agente de WhatsApp. Este repositório está arquivado e não recebe mais mudanças.
+
 ![Tour pelo painel: respostas para tratar, cartão Hoje, leads com pontuação, ficha com proposta, aprovar envios, funil, clientes e desempenho](docs/screenshots/tour.gif)
 
 CRM gratuito para quem vende **sites, marketing ou sistemas** para pequenos negócios.
